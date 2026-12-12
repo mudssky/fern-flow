@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from support import Project
+from support import Project, SKILL
 
 
 class TestContext(Project):
@@ -70,7 +70,7 @@ sys.addaudithook(record)
     def test_child_inherits_shared_and_legacy_parent_constraints_before_long_acceptance(self):
         parent = self.create('parent')
         child = self.create('child', '--parent', parent.name)
-        for heading in ('需求', 'Requirements', '共享约束'):
+        for heading in ('需求', 'Requirements', '共享约束', 'Shared Constraints'):
             with self.subTest(heading=heading):
                 (parent / 'prd.md').write_text(
                     '# 父项\n## 验收标准\n' + '多种组合' * 500 + '\n## 集成验收\n' + '跨端' * 500
@@ -104,6 +104,22 @@ sys.addaudithook(record)
         self.assertIn('仅交付收件箱', check['documents']['prd.md'])
         self.invoke('update', parent.name, '--status', 'completed', '--verified')
         self.invoke('archive', parent.name)
+
+    def test_template_sections_reach_their_workflow_phases(self):
+        folder = self.create('templates')
+        for name in ('prd.md', 'design.md', 'implement.md'):
+            (folder / name).write_bytes((SKILL / 'assets/templates' / name).read_bytes())
+        for phase, name, headings in (
+            ('brainstorm', 'prd.md', ['Goal', 'Requirements', 'Shared Constraints', 'Acceptance Criteria']),
+            ('implement', 'design.md', ['Approach and Constraints', 'Key Decisions']),
+            ('implement', 'implement.md', ['Implementation Checklist', 'Next Steps']),
+            ('finish', 'implement.md', ['Implementation Checklist', 'Verification Results']),
+        ):
+            with self.subTest(phase=phase, name=name):
+                data = self.invoke('context', folder.name, '--phase', phase)
+                lines = data['documents'][name].splitlines()
+                for heading in headings:
+                    self.assertIn('## ' + heading, lines)
 
     def test_standard_extracts_phase_specific_sections(self):
         folder = self.create('export')

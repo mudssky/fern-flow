@@ -29,6 +29,11 @@ class TestEngine(Project):
         self.invoke(*args, ok=False)
         self.assertEqual(snapshot(), before)
 
+    def test_create_seeds_only_the_goal_and_preserves_user_text(self):
+        task = self.invoke('create', '订单导出', '--slug', 'export', '-d', '导出当前筛选的订单')
+        prd = self.tasks / task['dir'] / 'prd.md'
+        self.assertEqual(prd.read_text(encoding='utf-8'), '# 订单导出\n\n## Goal\n\n导出当前筛选的订单\n')
+
     def test_completion_requires_evidence_and_finished_checklists(self):
         name = self.create('export')
         folder = self.tasks / name

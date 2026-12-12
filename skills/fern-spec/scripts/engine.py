@@ -68,7 +68,7 @@ def _save_links(db: Catalog, args, name: str, *, create: bool):
         folder.mkdir()
         try:
             with (folder / 'prd.md').open('x', encoding='utf-8') as doc:
-                doc.write(f"# {current['title']}\n\n## 需求\n\n{current['description']}\n")
+                doc.write(f"# {current['title']}\n\n## Goal\n\n{current['description']}\n")
             save_tasks({db.tasks / k: v for k, v in changes.items()})
         except Exception:
             # 只撤销本次创建的文件，不递归删除任何未知资料。
