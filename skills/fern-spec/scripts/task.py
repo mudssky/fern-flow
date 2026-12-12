@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""FernSpec 的内部命令。相对路径基于调用项目，不依赖技能安装位置。"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+from config import resolve
+
+
+def parser() -> argparse.ArgumentParser:
+    """构造命令解析器；数据源选项位于动作之前。"""
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument('--project', type=Path, help='显式选择项目根，不向上搜索')
+    cli.add_argument('--root', help='数据根，相对于项目')
+    cli.add_argument('--trellis', choices=['ask', 'reuse', 'spec-only', 'ignore'])
+    commands = cli.add_subparsers(dest='action', required=True)
+    config = commands.add_parser('config', help='只读查看配置及来源')
+    config.add_argument('query', choices=['current'], nargs='?', default='current')
+    listing = commands.add_parser('list', help='查看任务，不读取正文')
+    listing.add_argument('--tree', action='store_true')
+    listing.add_argument('--archived', action='store_true')
+    commands.add_parser('validate', help='验证元数据和引用').add_argument('name', nargs='?')
+    context = commands.add_parser('context', help='按工作阶段加载上下文')
+    context.add_argument('name')
+    context.add_argument('--level', choices=['brief', 'standard', 'full'], default='standard')
+    context.add_argument('--phase', choices=['brainstorm', 'implement', 'finish'])
+    create = commands.add_parser('create', help='创建规划任务')
+    create.add_argument('title')
+    create.add_argument('--slug')
+    create.add_argument('--description', '-d', required=True)
+    create.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'], default='P2')
+    create.add_argument('--creator', default='fernspec')
+    create.add_argument('--parent')
+    create.add_argument('--depends-on', action='append')
+    link = commands.add_parser('link', help='重挂或替换前置依赖')
+    link.add_argument('name')
+    parent = link.add_mutually_exclusive_group()
+    parent.add_argument('--parent')
+    parent.add_argument('--detach', action='store_true')
+    deps = link.add_mutually_exclusive_group()
+    deps.add_argument('--depends-on', action='append')
+    deps.add_argument('--clear-deps', action='store_true')
+    update = commands.add_parser('update', help='修改元数据或状态')
+    update.add_argument('name')
+    update.add_argument('--title')
+    update.add_argument('--description', '-d')
+    update.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'])
+    update.add_argument('--status', choices=['planning', 'in_progress', 'completed'])
+    update.add_argument('--verified', action='store_true', help='仅在完成实际验收后提供')
+    archive = commands.add_parser('archive', help='按月归档任务')
+    archive.add_argument('name')
+    archive.add_argument('--resolution', choices=['cancelled', 'superseded'])
+    archive.add_argument('--reason')
+    commands.add_parser('restore', help='恢复已归档任务到规划阶段').add_argument('name')
+    return cli
+
+
+def execute(args: argparse.Namespace):
+    """解析本次调用的数据源并执行单一操作。"""
+    write = args.action in ('create', 'update', 'link', 'archive', 'restore')
+    cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis, write=write)
+    if args.action == 'config':
+        return cfg.as_dict()
+    for warning in cfg.warnings:
+        print(f'FernSpec: {warning}', file=sys.stderr)
+    if write:
+        from engine import mutate
+        return mutate(cfg, args)
+    from catalog import Catalog
+    db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'))
+    if args.action == 'list':
+        rows = db.listing(args.archived, args.tree)
+        for error in db.errors.values():
+            print(f'FernSpec: 列表不完整，{error}', file=sys.stderr)
+        return rows
+    if args.action == 'validate':
+        return db.verify(args.name)
+    cfg.warnings.extend(db.errors.values())
+    from context import build_context
+    return build_context(cfg, db, db.select(args.name), phase=args.phase, level=args.level)
+
+
+def main() -> int:
+    """成功输出 JSON 并返回 0；操作失败返回 1，参数错误返回 2。"""
+    try:
+        result = execute(parser().parse_args())
+        print(json.dumps(result, ensure_ascii=False, default=str))
+        return 0
+    except (ValueError, OSError) as exc:
+        print(f'FernSpec: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

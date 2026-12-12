@@ -1,0 +1,149 @@
+"""通过实际命令验证任务归属、Trellis 归档和恢复前置条件。"""
+
+import json
+from pathlib import Path
+
+from support import Project
+
+
+class TestGuards(Project):
+    def setUp(self):
+        super().setUp()
+        self.base = self.repo / '.trellis'
+        self.tasks = self.base / 'tasks'
+        self.tasks.mkdir(parents=True)
+        self.env['FERNSPEC_TRELLIS'] = 'reuse'
+
+    def create(self, slug, *args):
+        return self.invoke('create', slug, '-d', '验证任务', '--slug', slug, *args)['dir']
+
+    def link_path(self, path, target):
+        try:
+            path.symlink_to(target, target_is_directory=target.is_dir())
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f'无法创建测试链接：{exc}')
+
+    def reject_archive(self, name):
+        json_path = self.tasks / name / 'task.json'
+        before = json_path.read_bytes()
+        self.invoke('archive', name, '--resolution', 'cancelled', '--reason', '取消', ok=False)
+        self.assertEqual(json_path.read_bytes(), before)
+        self.assertFalse((self.tasks / 'archive').exists())
+
+    def test_link_inside_repo_cannot_hide_trellis_version(self):
+        target = self.repo / 'data'
+        self.tasks.rename(target)
+        self.link_path(self.tasks, target)
+        (self.base / '.version').write_text('999', encoding='utf-8')
+        self.invoke('create', '拒绝链接', '-d', '不可绕过版本检查', ok=False)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_malformed_context_tail_or_version_blocks_start(self):
+        name = self.create('guarded')
+        folder = self.tasks / name
+        before = (folder / 'task.json').read_bytes()
+        rows = '{"file":"docs/check.md","reason":"read"}\n'
+        for extra in ('{}', '{', '{"file":" ","reason":"bad"}'):
+            (folder / 'check.jsonl').write_text(rows + extra, encoding='utf-8')
+            self.invoke('update', name, '--status', 'in_progress', ok=False)
+        (folder / 'check.jsonl').write_text(rows, encoding='utf-8')
+        (self.base / '.version').write_text('999', encoding='utf-8')
+        self.invoke('update', name, '--status', 'in_progress', ok=False)
+        self.assertEqual((folder / 'task.json').read_bytes(), before)
+
+    def test_nested_trellis_requires_explicit_project(self):
+        nested = self.repo / 'packages/api/.trellis'
+        nested.mkdir(parents=True)
+        (self.repo / '.fernspec.json').write_text(
+            '{"paths":{"tasks":"packages/api/.trellis/tasks"}}', encoding='utf-8')
+        self.invoke('create', '拒绝跨项目', '-d', '不能跳过子仓门禁', ok=False)
+        self.assertFalse((nested / 'tasks').exists())
+
+    def test_session_matches_decoded_reference_not_substrings(self):
+        name = self.create('订单')
+        sessions = self.base / '.runtime/sessions'
+        sessions.mkdir(parents=True)
+        pointer = sessions / 'worker.json'
+        for ref in (f'.trellis/tasks/{name}', f'.trellis\\tasks\\{name}', str(self.tasks / name)):
+            with self.subTest(ref=ref):
+                pointer.write_text(json.dumps({'current_task': ref}), encoding='utf-8')
+                self.reject_archive(name)
+        pointer.write_text(json.dumps({'current_task': f'.trellis/tasks/{name}-other', 'note': name},
+                                      ensure_ascii=False), encoding='utf-8')
+        self.invoke('archive', name, '--resolution', 'cancelled', '--reason', '取消')
+        self.assertFalse((self.tasks / name).exists())
+
+    def test_broken_or_linked_session_fails_closed(self):
+        name = self.create('guard')
+        sessions = self.base / '.runtime/sessions'
+        sessions.mkdir(parents=True)
+        pointer = sessions / 'worker.json'
+        for text in ('{', '[]', '{"current_task":42}', '{"current_task":"a","current_task":"b"}'):
+            with self.subTest(text=text):
+                pointer.write_text(text, encoding='utf-8')
+                self.reject_archive(name)
+        pointer.unlink()
+        legacy = self.base / '.current-task'
+        legacy.write_text(f'.trellis/tasks/{name}\n', encoding='utf-8')
+        self.reject_archive(name)
+        legacy.write_text('{}', encoding='utf-8')
+        self.link_path(pointer, legacy)
+        self.reject_archive(name)
+
+    def test_uncertain_branch_requires_native_archive(self):
+        name = self.create('branch')
+        path = self.tasks / name / 'task.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        for branch in (None, ' ', 'main'):
+            with self.subTest(branch=branch):
+                record.update(branch=branch, base_branch='main')
+                path.write_text(json.dumps(record), encoding='utf-8')
+                self.reject_archive(name)
+        record.update(branch='feature/branch')
+        path.write_text(json.dumps(record), encoding='utf-8')
+        self.invoke('archive', name, '--resolution', 'cancelled', '--reason', '取消')
+
+    def test_restore_cannot_invalidate_in_progress_dependency(self):
+        first = self.create('first')
+        self.invoke('update', first, '--status', 'in_progress')
+        self.invoke('update', first, '--status', 'completed', '--verified')
+        target = Path(self.invoke('archive', first)['path'])
+        second = self.create('second', '--depends-on', first)
+        self.invoke('update', second, '--status', 'in_progress')
+        self.invoke('restore', first, ok=False)
+        self.assertTrue((target / 'task.json').is_file())
+        self.assertFalse((self.tasks / first).exists())
+        self.invoke('update', second, '--status', 'planning')
+        self.assertEqual(self.invoke('restore', first)['status'], 'planning')
+
+    def test_source_tree_cannot_be_treated_as_an_existing_task(self):
+        src = self.repo / 'src'
+        src.mkdir()
+        (self.repo / '.fernspec.json').write_text('{"paths":{"tasks":"src"}}', encoding='utf-8')
+        for name in ('module', '12-01-missing-prd'):
+            folder = src / name
+            folder.mkdir()
+            path = folder / 'task.json'
+            before = '{"title":"module","id":"module","status":"planning"}'
+            path.write_text(before, encoding='utf-8')
+            if name == 'module':
+                (folder / 'prd.md').write_text('其他资料', encoding='utf-8')
+            self.invoke('update', name, '--title', '不应写入', ok=False)
+            self.invoke('archive', name, '--resolution', 'cancelled', '--reason', '不可移动', ok=False)
+            self.assertEqual(path.read_text(encoding='utf-8'), before)
+            self.assertFalse((src / 'archive').exists())
+
+    def test_invalid_parent_stops_creation_relink_and_detach(self):
+        parent = self.create('parent')
+        child = self.create('child', '--parent', parent)
+        other = self.create('other')
+        prd = self.tasks / parent / 'prd.md'
+        prd.unlink()
+        before = {p: p.read_bytes() for p in self.tasks.glob('*/task.json')}
+        self.invoke('create', 'another', '-d', '子项', '--parent', parent, ok=False)
+        self.invoke('link', other, '--parent', parent, ok=False)
+        self.invoke('link', child, '--detach', ok=False)
+        self.assertEqual({p: p.read_bytes() for p in self.tasks.glob('*/task.json')}, before)
+        self.link_path(prd, self.tasks / child / 'prd.md')
+        self.invoke('update', parent, '--title', '不能修改', ok=False)
+        self.assertEqual({p: p.read_bytes() for p in self.tasks.glob('*/task.json')}, before)
