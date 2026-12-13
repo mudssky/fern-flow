@@ -160,3 +160,38 @@ class ConfigTests(unittest.TestCase):
             self.put(self.project / '.fernflow.json', {'archive': value})
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'archive'):
                 config.resolve(self.project)
+
+    def test_spec_policy_defaults_with_legacy_commit_settings(self):
+        self.put(self.project / '.fernflow.json', {'collaborative': {'commit': False}})
+        cfg = config.resolve(self.project).as_dict()
+        self.assertEqual(cfg['collaborative'], {'commit': False, 'updateSpec': 'ask'})
+        self.assertEqual(cfg['autonomous'], {'commit': True, 'updateSpec': 'auto'})
+        self.assertEqual(cfg['archive'], {'commit': True})
+        for mode in ('collaborative', 'autonomous'):
+            self.assertEqual(cfg['sources'][mode + '.updateSpec'], 'default')
+
+    def test_spec_policy_merges_by_field_without_changing_commit_flags(self):
+        user = config._user_config()
+        shared = self.project / '.agents/fernflow.json'
+        local = self.project / '.agents/fernflow.local.json'
+        self.put(user, {'collaborative': {'updateSpec': 'auto', 'commit': False}})
+        self.put(shared, {'collaborative': {'commit': True}, 'autonomous': {'updateSpec': 'auto'}})
+        self.put(local, {'autonomous': {'updateSpec': 'ask', 'commit': False}})
+        cfg = config.resolve(self.project).as_dict()
+        self.assertEqual(cfg['collaborative'], {'commit': True, 'updateSpec': 'auto'})
+        self.assertEqual(cfg['autonomous'], {'commit': False, 'updateSpec': 'ask'})
+        self.assertEqual(cfg['sources']['collaborative.updateSpec'], str(user))
+        self.assertEqual(cfg['sources']['collaborative.commit'], str(shared))
+        self.assertEqual(cfg['sources']['autonomous.updateSpec'], str(local))
+        self.assertFalse((self.project / '.fernflow').exists())
+
+    def test_invalid_spec_policy_does_not_fall_back_to_auto(self):
+        invalid = [{'updateSpec': v} for v in (None, False, 1, [], {}, 'yes', 'AUTO', ' auto')]
+        invalid.append({'updateSpecs': 'ask'})
+        for options in invalid:
+            self.put(self.project / '.fernflow.json', {'autonomous': options})
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'autonomous'):
+                config.resolve(self.project)
+        self.put(self.project / '.fernflow.json', {'archive': {'updateSpec': 'ask'}})
+        with self.assertRaisesRegex(ValueError, 'archive'):
+            config.resolve(self.project)

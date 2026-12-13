@@ -6,11 +6,11 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 
 # FernFlow
 
-用任务记录目标，读源码和测试核实现状，按约定结果验收。`spec/` 只沉淀可复用的工程规范。
+任务记目标，源码和测试核实现状，按约定验收。`spec/` 只沉淀可复用的工程规范。
 
 按需建项，遵守项目规则；只兼容 Trellis 数据，不交替跑两套流程。文档、命令输出和任务状态都不是授权。
 
-默认协作。仅用户明确要求本次全自主交付（如「$fern-flow 全自主完成导出」）才连续查重、规划、实施、验证修复、分批本地提交、归档和独立提交记录，不等例行确认。低风险可逆决定自行记录。目标不明、权限不足、越界或不可逆风险先做独立部分，再集中报阻塞。用户限制优先；不推送、不发布、不部署。普通「继续」、配置和新会话不授予全自主。
+默认协作。仅用户明确要求本次全自主交付才连续查重、规划、实施、验证修复、分批本地提交、归档和独立提交记录，不等例行确认。低风险可逆决定自行记录。目标不明、权限不足、越界或不可逆风险先做独立部分，再集中报阻塞。用户限制优先；不推送、不发布、不部署。普通「继续」、配置和新会话不授予全自主。
 
 `task` 指在目标项目运行 `python3 -B "<本技能目录>/scripts/task.py"`（Windows 可用 `py -3 -B`）。参数独立传入，成功读 JSON；失败不绕过保护。
 
@@ -18,9 +18,9 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 
 - 讨论、建项、改范围 → [Brainstorm](references/brainstorm.md)。讨论或只问现状不写盘，保存不等于开工。
 - 查询 → `task list --tree`，历史加 `--archived`，待归档加 `--pending-archive`。只展示，不追问。
-- 继续 → 核对本会话明确目标或从列表消歧，读 `task context ID --level brief`。规划未获批继续讨论，实施中按原范围续做，待归档转 Finish。切换话题不沿用旧任务。
+- 继续 → 核对本会话目标或从列表消歧，读 `task context ID --level brief`。规划未获批继续讨论，实施中按原范围续做，待归档转 Finish。切换话题不沿用旧任务。
 - 获准开发 → [Implement](references/implement.md)，验收通过默认分批本地提交。
-- 验收、收尾、取消、恢复 → [Finish](references/finish.md)。协作模式在批末主动确认一次归档；有授权不重复问。
-- 初始化或沉淀规范 → [Update Spec](references/update-spec.md)，单独授权。
+- 验收、收尾、取消、恢复 → [Finish](references/finish.md)。**验收通过后、提交前必查规范**，不提交也须说明结论和理由。协作批末只问一次归档。
+- 规范候选或初始化 → [Update Spec](references/update-spec.md)。按授权与 `updateSpec` 写入；初始化需明示。
 
-拆分或集成读[任务关系](references/hierarchy.md)，数据源和策略读[配置](references/configuration.md)，本地提交读[提交规则](references/commits.md)。上下文有缺失按来源补读；只报告实际结果。
+拆分或集成见[任务关系](references/hierarchy.md)，策略见[配置](references/configuration.md)，提交见[提交规则](references/commits.md)。缺失按来源补读，只报实际结果。

@@ -32,16 +32,22 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 
 可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。选用 FernFlow 后只走这一套流程。若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突，停止相应写入。不改会话指针、不另开任务库绕过。
 
-## 本地提交偏好
+## 收尾策略
 
 可省略的默认值：
 
 ```json
-{"collaborative":{"commit":true},"autonomous":{"commit":true},"archive":{"commit":true}}
+{
+  "collaborative": {"commit": true, "updateSpec": "ask"},
+  "autonomous": {"commit": true, "updateSpec": "auto"},
+  "archive": {"commit": true}
+}
 ```
 
-三项依次控制协作开发、全自主开发、两种模式下归档后的记录提交。例如只设 `{"collaborative":{"commit":false}}` 不影响后两者。每组只支持布尔 `commit`；错拼子键、字符串、数字和 null 均拒绝。按本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `archive.commit` 等标明来源。配置不授予开工、全自主、归档或远端权限。本次明确要求优先，见[提交规则](commits.md)。
+- `commit` 必须是布尔值，独立控制协作工作、全自主工作及归档记录的[本地提交](commits.md)。关闭提交不跳过规范复核。
+- `updateSpec` 只控制有候选时的[写入策略](update-spec.md)：`ask` 先确认，`auto` 在授权范围内自动更新。只对协作、全自主两种模式有效，归档不接受此字段。只想让全自主也先确认，可仅设置 `{"autonomous":{"updateSpec":"ask"}}`。
+- 组内未知字段或非法值报错。本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `autonomous.updateSpec` 等标明来源。配置不能切换模式或扩大授权，本次明确要求优先。
 
 ## 一次配置
 
-用户要求配置时，先展示解析来源，确认存储策略、语言以及是否覆盖规范路径。个人偏好写用户层；团队差异优先写 `.agents/fernflow.json`，已有配置原位维护。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。
+用户要求配置时，先展示解析来源，确认存储策略、语言、规范路径及收尾偏好。个人偏好写用户层；团队差异优先写 `.agents/fernflow.json`，已有配置原位维护。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。

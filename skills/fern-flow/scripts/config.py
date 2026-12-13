@@ -11,6 +11,7 @@ _SHARED = (".agents/fernflow.json", ".agents/fernflow/config.json",
            ".fernflow.json", ".fernflow/config.json")
 _LOCAL = ".agents/fernflow.local.json"
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
+_SPEC_DEFAULTS = {"collaborative": "ask", "autonomous": "auto"}
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
 
 
@@ -25,6 +26,7 @@ class Config:
     trellis: str
     language: str
     commits: dict[str, bool]
+    update_spec: dict[str, str]
     sources: dict[str, str]
     warnings: list[str]
 
@@ -33,6 +35,8 @@ class Config:
         result = asdict(self)
         for key, enabled in result.pop("commits").items():
             result[key] = {"commit": enabled}
+        for mode, policy in result.pop("update_spec").items():
+            result[mode]["updateSpec"] = policy
         return {k: str(v) if isinstance(v, Path) else v for k, v in result.items()}
 
 
@@ -111,10 +115,10 @@ def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
     values.update({k: paths[k] for k in ("tasks", "spec") if k in paths})
     for group in COMMIT_GROUPS:
         options = data.get(group, {})
-        if not isinstance(options, dict) or options.keys() - {"commit"}:
-            raise ValueError(f"{path} 的 {group} 必须是仅支持 commit 的 JSON 对象")
-        if "commit" in options:
-            values[f"{group}.commit"] = options["commit"]
+        allowed = {"commit", "updateSpec"} if group in _SPEC_DEFAULTS else {"commit"}
+        if not isinstance(options, dict) or options.keys() - allowed:
+            raise ValueError(f"{path} 的 {group} 必须是仅支持 {', '.join(sorted(allowed))} 的 JSON 对象")
+        values.update({f"{group}.{key}": value for key, value in options.items()})
     return values
 
 
@@ -135,7 +139,9 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                "trellis": "default", "language": "default"}
 
     commits = dict.fromkeys(COMMIT_GROUPS, True)
+    update_spec = _SPEC_DEFAULTS.copy()
     sources.update({f"{group}.commit": "default" for group in commits})
+    sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
 
     def apply(fields: dict, source: str) -> None:
         for key, value in fields.items():
@@ -143,13 +149,16 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                 if not isinstance(value, bool):
                     raise ValueError(f"{source} 的 {key} 必须是布尔值")
                 commits[key.removesuffix(".commit")] = value
-                sources[key] = source
-                continue
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{source} 的 {key} 必须是非空字符串")
-            if key == "trellis" and value not in _POLICIES:
-                raise ValueError(f"{source} 的 trellis 策略无效：{value}")
-            values[key] = value
+            elif key.endswith(".updateSpec"):
+                if value not in ("ask", "auto"):
+                    raise ValueError(f"{source} 的 {key} 必须是 ask 或 auto")
+                update_spec[key.removesuffix(".updateSpec")] = value
+            else:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{source} 的 {key} 必须是非空字符串")
+                if key == "trellis" and value not in _POLICIES:
+                    raise ValueError(f"{source} 的 trellis 策略无效：{value}")
+                values[key] = value
             sources[key] = source
 
     shared = [k for k in _SHARED if (project / k).exists() or (project / k).is_symlink()]
@@ -207,4 +216,5 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             raise ValueError('任务路径与 Trellis 接入策略冲突，请检查 root 和 paths.tasks')
     if tasks.is_relative_to(spec) or spec.is_relative_to(tasks):
         raise ValueError(f"任务和规范目录不可重叠：{tasks}、{spec}")
-    return Config(project, dirs["root"], tasks, spec, policy, values["language"], commits, sources, warnings)
+    return Config(project, dirs["root"], tasks, spec, policy, values["language"],
+                  commits, update_spec, sources, warnings)
