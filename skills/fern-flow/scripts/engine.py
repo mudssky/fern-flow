@@ -16,10 +16,10 @@ from trellis_guard import guard
 
 @contextmanager
 def writing(tasks: Path, *, create: bool):
-    """串行化同一任务库内的 FernSpec 写操作，绝不抢占残留锁。"""
+    """串行化同一任务库内的 FernFlow 写操作，绝不抢占残留锁。"""
     if create:
         tasks.mkdir(parents=True, exist_ok=True)
-    marker = tasks / '.fernspec-write.lock'
+    marker = tasks / '.fernflow-write.lock'
     try:
         marker.mkdir()
     except FileExistsError as exc:
@@ -131,7 +131,7 @@ def _move(db: Catalog, args, name: str):
             if name in relations.deps(other) and (other['status'] == 'in_progress' or relations.delivered(other)):
                 raise ValueError(f'实施中或已交付的任务 {key} 依赖此项，建议另建后续任务')
         record.update(status='planning', completedAt=None)
-        meta = record.get('meta', {}).get('fernspec', {})
+        meta = record.get('meta', {}).get('fernflow', {})
         if meta.get('resolution') in ('cancelled', 'superseded'):
             meta['previous_resolution'] = {k: meta.pop(k) for k in ('resolution', 'reason') if k in meta}
     elif args.resolution:
@@ -139,7 +139,7 @@ def _move(db: Catalog, args, name: str):
             raise ValueError('非交付归档仅适用于未完成任务，必须提供 --reason')
         if any(c not in db.archived for c in record['children']):
             raise ValueError('请先处理未归档的子任务')
-        record.setdefault('meta', {}).setdefault('fernspec', {}).update(
+        record.setdefault('meta', {}).setdefault('fernflow', {}).update(
             resolution=args.resolution, reason=args.reason.strip())
         record.update(status='completed', completedAt=date.today().isoformat())
     else:

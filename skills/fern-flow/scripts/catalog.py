@@ -104,7 +104,7 @@ class Catalog:
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),
-                'resolution': record.get('meta', {}).get('fernspec', {}).get('resolution')}
+                'resolution': record.get('meta', {}).get('fernflow', {}).get('resolution')}
 
     def listing(self, history: bool, tree: bool, pending_archive: bool = False) -> list[dict]:
         """可按树形顺序附带深度，异常关系不会造成无限遍历或隐藏孤儿。"""

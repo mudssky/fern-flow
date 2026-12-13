@@ -1,4 +1,4 @@
-"""FernSpec 的清单检查和同文件系统任务移动。授权、状态和关联由调用方检查。"""
+"""FernFlow 的清单检查和同文件系统任务移动。授权、状态和关联由调用方检查。"""
 
 from __future__ import annotations
 

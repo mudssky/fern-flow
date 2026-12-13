@@ -15,7 +15,7 @@ finally:
 
 def task(*, parent=None, children=(), depends=(), status='planning', resolution=None):
     return {'parent': parent, 'children': list(children), 'status': status,
-            'meta': {'external': 7, 'fernspec': {'resolution': resolution,
+            'meta': {'external': 7, 'fernflow': {'resolution': resolution,
                                                 'depends_on': list(depends)}}}
 
 
@@ -103,7 +103,7 @@ class RelationTests(unittest.TestCase):
         self.assertFalse(delivered(records['a']))
         self.assertTrue(delivered({'status': 'completed'}))
         for reason in ('cancelled', 'superseded'):
-            records['c']['meta']['fernspec']['resolution'] = reason
+            records['c']['meta']['fernflow']['resolution'] = reason
             self.assertFalse(delivered(records['c']))
             with self.assertRaises(ValueError):
                 ready(records, 'a', finishing=True)

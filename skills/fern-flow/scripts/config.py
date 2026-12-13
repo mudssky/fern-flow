@@ -1,4 +1,4 @@
-"""FernSpec 配置发现；所有入口只读，不创建项目或数据目录。"""
+"""FernFlow 配置发现；所有入口只读，不创建项目或数据目录。"""
 
 import json
 import os
@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
-_SHARED = (".agents/fernspec.json", ".agents/fernspec/config.json",
-           ".fernspec.json", ".fernspec/config.json")
-_LOCAL = ".agents/fernspec.local.json"
+_SHARED = (".agents/fernflow.json", ".agents/fernflow/config.json",
+           ".fernflow.json", ".fernflow/config.json")
+_LOCAL = ".agents/fernflow.local.json"
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
 
@@ -41,7 +41,7 @@ def _user_config() -> Path:
         base = os.environ.get("APPDATA") or Path.home() / "AppData/Roaming"
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "fernspec/config.json"
+    return Path(base) / "fernflow/config.json"
 
 
 def _has_trellis(project: Path) -> bool:
@@ -59,7 +59,7 @@ def _discover(cwd: Path) -> Path:
         if git_root is None and (directory / ".git").exists():
             git_root = directory
         # 子仓的 Git 边界不一定是父仓统一管理任务的边界。
-        if ((directory / ".fernspec").exists() or _has_trellis(directory)
+        if ((directory / ".fernflow").exists() or _has_trellis(directory)
                 or any((directory / key).exists() for key in (_LOCAL, *_SHARED))):
             if found is not None:
                 raise ValueError(f"发现多个项目 {found}、{directory}，请用 --project 指定")
@@ -163,7 +163,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             path = _inside(project, key)
             apply(_read(path, warnings), str(path))
     for key, arg in (("root", root), ("trellis", trellis)):
-        env = f"FERNSPEC_{key.upper()}"
+        env = f"FERNFLOW_{key.upper()}"
         if env in os.environ:
             apply({key: os.environ[env]}, env)
         if arg is not None:
@@ -172,7 +172,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     policy = values["trellis"]
     existing = _has_trellis(project)
     # 两套任务同时存在时，全局偏好不足以代表本项目的数据源选择。
-    dual = (project / ".fernspec/tasks").is_dir() and (project / ".trellis/tasks").is_dir()
+    dual = (project / ".fernflow/tasks").is_dir() and (project / ".trellis/tasks").is_dir()
     chosen = any(sources.get(k) not in (None, "default", str(user))
                  for k in ("root", "tasks", "trellis"))
     if (dual and not chosen) or (existing and policy == "ask" and "root" not in values):
@@ -184,7 +184,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
         if existing and policy == "reuse":
             apply({"root": ".trellis"}, sources["trellis"])
         else:
-            apply({"root": ".fernspec"}, "default")
+            apply({"root": ".fernflow"}, "default")
     if existing and policy == "spec-only" and "spec" not in values:
         apply({"spec": ".trellis/spec"}, sources["trellis"])
 

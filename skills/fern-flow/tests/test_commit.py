@@ -45,7 +45,7 @@ class TestCommit(Project):
         (self.repo / '文档 1.md').write_text('other', encoding='utf-8')
         self.work(name, file, '--apply', ok=False)
         self.invoke('update', name, '--status', 'in_progress')
-        plan = self.repo / '.fernspec/tasks' / name / 'implement.md'
+        plan = self.repo / '.fernflow/tasks' / name / 'implement.md'
         plan.write_text('- [ ] test', encoding='utf-8')
         done = ('update', name, '--status', 'completed', '--verified')
         self.invoke(*done, ok=False)
@@ -67,7 +67,7 @@ class TestCommit(Project):
         parent = self.create('suite')
         first = self.create('first', '--parent', parent)
         second = self.create('second', '--parent', parent, '--depends-on', first)
-        self.git('add', '--', f'.fernspec/tasks/{first}')
+        self.git('add', '--', f'.fernflow/tasks/{first}')
         self.git('commit', '-qm', 'seed')
         (self.repo / 'unrelated').write_text('staged', encoding='utf-8')
         self.git('add', 'unrelated')
@@ -81,7 +81,7 @@ class TestCommit(Project):
             result = self.work(name, name, '--apply', kind='autonomous')
             self.assertEqual(result['paths'], [name])
         self.invoke('update', parent, '--status', 'in_progress')
-        plan = self.repo / '.fernspec/tasks' / parent / 'implement.md'
+        plan = self.repo / '.fernflow/tasks' / parent / 'implement.md'
         plan.write_text('- [ ] 集成', encoding='utf-8')
         done = ('update', parent, '--status', 'completed', '--verified')
         self.invoke(*done, ok=False)
@@ -105,7 +105,7 @@ class TestCommit(Project):
     def test_config_and_explicit_no_commit_allow_move_without_committing(self):
         name = self.create('scope')
         self.finish(name)
-        (self.repo / '.fernspec.json').write_text(json.dumps({'collaborative': {'commit': False}}))
+        (self.repo / '.fernflow.json').write_text(json.dumps({'collaborative': {'commit': False}}))
         (self.repo / 'code').write_text('business', encoding='utf-8')
         self.assertEqual(self.work(name, 'code', '--apply')['status'], 'disabled')
         self.assertEqual(self.work(name, 'code', '--commit')['status'], 'preview')
@@ -126,11 +126,11 @@ class TestCommit(Project):
         (self.repo / 'file').write_text('two', encoding='utf-8')
         self.git('init', '-q', 'child')
         (self.repo / 'child/foo').write_text('nested', encoding='utf-8')
-        for path in ('.', '../file', 'file', 'child', 'child/foo', '.git/config', 'missing', '.fernspec'):
+        for path in ('.', '../file', 'file', 'child', 'child/foo', '.git/config', 'missing', '.fernflow'):
             self.work(name, path, '--apply', ok=False)
         self.assertEqual(self.git('show', ':file'), 'one')
-        (self.repo / '.gitignore').write_text('.fernspec/tasks/archive/\n', encoding='utf-8')
-        self.git('add', '--', f'.fernspec/tasks/{name}')
+        (self.repo / '.gitignore').write_text('.fernflow/tasks/archive/\n', encoding='utf-8')
+        self.git('add', '--', f'.fernflow/tasks/{name}')
         self.git('commit', '-qm', 'seed')
         dest = Path(self.invoke('archive', name)['path'])
         self.invoke('commit', 'archive', '--task', name, '--apply', '-m', 'ignored', ok=False)
@@ -165,7 +165,7 @@ class TestCommit(Project):
     def test_archive_disabled_does_not_block_work_or_move(self):
         name = self.create('partial')
         self.finish(name)
-        (self.repo / '.fernspec.json').write_text('{"archive":{"commit":false}}', encoding='utf-8')
+        (self.repo / '.fernflow.json').write_text('{"archive":{"commit":false}}', encoding='utf-8')
         (self.repo / 'work').write_text('ok', encoding='utf-8')
         self.assertEqual(self.work(name, 'work', '--apply')['status'], 'committed')
         folder = self.invoke('archive', name)['path']

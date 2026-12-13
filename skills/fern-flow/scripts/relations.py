@@ -6,12 +6,12 @@ from graphlib import CycleError, TopologicalSorter
 
 def deps(task: dict) -> list[str]:
     """返回任务的前置目录名，旧任务没有扩展字段时返回空列表。"""
-    return list(task.get('meta', {}).get('fernspec', {}).get('depends_on', []))
+    return list(task.get('meta', {}).get('fernflow', {}).get('depends_on', []))
 
 
 def delivered(task: dict) -> bool:
     """正常完成才算交付；取消或被替代的归档不能满足依赖。"""
-    resolution = task.get('meta', {}).get('fernspec', {}).get('resolution')
+    resolution = task.get('meta', {}).get('fernflow', {}).get('resolution')
     return task.get('status') == 'completed' and resolution not in ('cancelled', 'superseded')
 
 
@@ -82,7 +82,7 @@ def relink(records: dict[str, dict], archived: set[str], name: str, *,
             changes[parent]['children'].append(name)
         target['parent'] = parent
     if depends_on or deps(target):
-        target.setdefault('meta', {}).setdefault('fernspec', {})['depends_on'] = depends_on.copy()
+        target.setdefault('meta', {}).setdefault('fernflow', {})['depends_on'] = depends_on.copy()
     validate(records | changes, name)
     return changes
 

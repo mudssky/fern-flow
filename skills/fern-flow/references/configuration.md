@@ -4,15 +4,15 @@
 
 运行 `task config current`，读 `project`、`root`、`tasks`、`spec`、`sources`、`warnings`。从调用目录向上找共享或本地配置及数据目录，在用户主目录前停止。子仓可以使用父仓的统一任务库。多处命中须用 `task --project /项目根 config current` 消歧；没有标志则用最近 Git 根或当前目录。显式参数放在动作之前，确认后每次调用沿用同一目标。
 
-无必填项。首次建项才创建任务目录，默认 `.fernspec/tasks/`；长期规范默认 `.fernspec/spec/`，无需初始化。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。不要自动迁移项目资料。
+无必填项。首次建项才创建任务目录，默认 `.fernflow/tasks/`；长期规范默认 `.fernflow/spec/`，无需初始化。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。不要自动迁移项目资料。
 
 ## 字段来源（从高到低）
 
 1. 单次 `--root`（数据目录）、`--trellis`（接入策略）。
-2. `FERNSPEC_ROOT`、`FERNSPEC_TRELLIS`。
-3. `.agents/fernspec.local.json`（仅本机，确认已忽略再保存）。
-4. 共享配置只取首个：`.agents/fernspec.json`、`.agents/fernspec/config.json`、`.fernspec.json`、`.fernspec/config.json`。重复配置不混合。
-5. 用户级 `$XDG_CONFIG_HOME/fernspec/config.json`，默认 `$HOME/.config/fernspec/config.json`；Windows `%APPDATA%/fernspec/config.json`。
+2. `FERNFLOW_ROOT`、`FERNFLOW_TRELLIS`。
+3. `.agents/fernflow.local.json`（仅本机，确认已忽略再保存）。
+4. 共享配置只取首个：`.agents/fernflow.json`、`.agents/fernflow/config.json`、`.fernflow.json`、`.fernflow/config.json`。重复配置不混合。
+5. 用户级 `$XDG_CONFIG_HOME/fernflow/config.json`，默认 `$HOME/.config/fernflow/config.json`；Windows `%APPDATA%/fernflow/config.json`。
 6. 项目探测与内置默认。
 
 JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推导值。可选 `version` 仅支持数字 1，未知键会警告。`language` 默认 `auto`，由 Agent 按用户与项目语言写正文。不要把凭据写入配置。
@@ -30,7 +30,7 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 {"version": 1, "trellis": "spec-only", "language": "zh-CN"}
 ```
 
-可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。选用 FernSpec 后只走这一套流程。若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突，停止相应写入。不改会话指针、不另开任务库绕过。
+可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。选用 FernFlow 后只走这一套流程。若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突，停止相应写入。不改会话指针、不另开任务库绕过。
 
 ## 本地提交偏好
 
@@ -44,4 +44,4 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 
 ## 一次配置
 
-用户要求配置时，先展示解析来源，确认存储策略、语言以及是否覆盖规范路径。个人偏好写用户层；团队差异优先写 `.agents/fernspec.json`，已有配置原位维护。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。
+用户要求配置时，先展示解析来源，确认存储策略、语言以及是否覆盖规范路径。个人偏好写用户层；团队差异优先写 `.agents/fernflow.json`，已有配置原位维护。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。

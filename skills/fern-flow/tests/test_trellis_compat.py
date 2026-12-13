@@ -1,4 +1,4 @@
-"""在临时单仓和多包项目里交替使用真实 Trellis 与 FernSpec CLI。"""
+"""在临时单仓和多包项目里交替使用真实 Trellis 与 FernFlow CLI。"""
 
 import json
 import os
@@ -14,9 +14,9 @@ class TestTrellisCompat(Project):
     package = None
 
     def setUp(self):
-        source = os.environ.get('FERNSPEC_TRELLIS_SCRIPTS')
+        source = os.environ.get('FERNFLOW_TRELLIS_SCRIPTS')
         if not source:
-            self.skipTest('未设置 FERNSPEC_TRELLIS_SCRIPTS，未验证 Trellis 互操作')
+            self.skipTest('未设置 FERNFLOW_TRELLIS_SCRIPTS，未验证 Trellis 互操作')
         scripts = Path(source)
         self.assertTrue(scripts.is_absolute() and (scripts / 'task.py').is_file(), source)
         super().setUp()
@@ -97,7 +97,7 @@ class TestTrellisCompat(Project):
             self.assertEqual(saved[key], data[key])
         for file, original in manifests.items():
             self.assertEqual(file.read_bytes(), original)
-        self.assertFalse((self.repo / '.fernspec').exists())
+        self.assertFalse((self.repo / '.fernflow').exists())
 
     def test_fern_tasks_native_link_and_archive_then_fern_restore(self):
         parent = self.fern('create', '消息中心', '--slug', 'messages', '-d', '消息隔离')['dir']
@@ -128,7 +128,7 @@ class TestTrellisCompat(Project):
         self.assertEqual(attachment.read_bytes(), b'\x00\x01\xff')
         self.assertEqual(json.loads((folder / 'task.json').read_text(encoding='utf-8'))['meta']['external'],
                          'ticket-789')
-        self.assertFalse((self.repo / '.fernspec').exists())
+        self.assertFalse((self.repo / '.fernflow').exists())
 
 
 class TestTrellisMonorepoCompat(TestTrellisCompat):

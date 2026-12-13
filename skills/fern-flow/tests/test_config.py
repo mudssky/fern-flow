@@ -1,4 +1,4 @@
-"""FernSpec 配置发现与写入边界。"""
+"""FernFlow 配置发现与写入边界。"""
 
 import json
 import os
@@ -27,7 +27,7 @@ class ConfigTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for name in list(os.environ):
-            if name.startswith('FERNSPEC_'):
+            if name.startswith('FERNFLOW_'):
                 del os.environ[name]
 
     @staticmethod
@@ -36,42 +36,50 @@ class ConfigTests(unittest.TestCase):
         path.write_text(json.dumps(data), encoding='utf-8')
 
     def test_read_only_defaults_stop_before_home(self):
-        self.put(self.home / '.agents/fernspec.json', {'root': 'wrong'})
+        self.put(self.home / '.agents/fernflow.json', {'root': 'wrong'})
         cwd = self.project / 'pkg/src'
         cwd.mkdir(parents=True)
         before = set(self.home.rglob('*'))
         cfg = config.resolve(cwd)
         self.assertEqual(cfg.project, self.project)
-        self.assertEqual(cfg.root, self.project / '.fernspec')
+        self.assertEqual(cfg.root, self.project / '.fernflow')
         self.assertEqual((cfg.tasks, cfg.spec), (cfg.root / 'tasks', cfg.root / 'spec'))
         self.assertEqual(cfg.trellis, 'ask')
         json.dumps(cfg.as_dict())
         self.assertEqual(set(self.home.rglob('*')), before)
 
+    def test_previous_project_and_environment_do_not_redirect_new_tasks(self):
+        self.put(self.project / '.agents/fernspec.json', {'root': 'previous'})
+        (self.project / '.fernspec/tasks').mkdir(parents=True)
+        with patch.dict(os.environ, FERNSPEC_ROOT='previous-env'):
+            cfg = config.resolve(self.project, write=True)
+        self.assertEqual(cfg.tasks, self.project / '.fernflow/tasks')
+        self.assertEqual(list((self.project / '.fernspec/tasks').iterdir()), [])
+
     def test_field_precedence_and_duplicate_project_configs(self):
         user = 'APPDATA' if os.name == 'nt' else 'XDG_CONFIG_HOME'
-        self.put(Path(os.environ[user]) / 'fernspec/config.json', {'root': 'global', 'trellis': 'ignore'})
+        self.put(Path(os.environ[user]) / 'fernflow/config.json', {'root': 'global', 'trellis': 'ignore'})
         self.assertEqual(config.resolve(self.project).root, self.project / 'global')
-        self.put(self.project / '.fernspec.json', {'root': 'fallback', 'paths': {'tasks': 'wrong'}})
-        self.put(self.project / '.agents/fernspec.json', {
+        self.put(self.project / '.fernflow.json', {'root': 'fallback', 'paths': {'tasks': 'wrong'}})
+        self.put(self.project / '.agents/fernflow.json', {
             'root': 'team', 'language': 'en-US', 'paths': {'spec': 'docs/rules'},
         })
-        self.put(self.project / '.agents/fernspec.local.json', {'language': 'zh-CN'})
+        self.put(self.project / '.agents/fernflow.local.json', {'language': 'zh-CN'})
         cfg = config.resolve(self.project)
         self.assertEqual(cfg.tasks, self.project / 'team/tasks')
         self.assertEqual(cfg.spec, self.project / 'docs/rules')
         self.assertEqual((cfg.language, cfg.trellis), ('zh-CN', 'ignore'))
         self.assertTrue(cfg.warnings)
         self.assertTrue(cfg.sources)
-        with patch.dict(os.environ, FERNSPEC_ROOT='env', FERNSPEC_TRELLIS='ask'):
+        with patch.dict(os.environ, FERNFLOW_ROOT='env', FERNFLOW_TRELLIS='ask'):
             env = config.resolve(self.project)
             self.assertEqual((env.root, env.trellis), (self.project / 'env', 'ask'))
             cli = config.resolve(self.project, root='explicit', trellis='ignore')
             self.assertEqual((cli.root, cli.trellis), (self.project / 'explicit', 'ignore'))
 
     def test_invalid_primary_config_never_falls_back(self):
-        self.put(self.project / '.fernspec.json', {'root': 'fallback'})
-        primary = self.project / '.agents/fernspec.json'
+        self.put(self.project / '.fernflow.json', {'root': 'fallback'})
+        primary = self.project / '.agents/fernflow.json'
         primary.parent.mkdir()
         for text in ('{', '[]', '{"trellis":"maybe"}', '{"root":"../outside"}',
                      '{"paths":{"tasks":"../outside"}}'):
@@ -86,7 +94,7 @@ class ConfigTests(unittest.TestCase):
         old = self.project / '.trellis'
         (old / 'tasks').mkdir(parents=True)
         (old / 'spec').mkdir()
-        new = self.project / '.fernspec'
+        new = self.project / '.fernflow'
         with self.assertRaises((ValueError, OSError)):
             config.resolve(self.project, write=True)
         self.assertFalse(new.exists())
@@ -100,10 +108,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.resolve(self.project, root='.trellis', write=True).root, old)
 
     def test_global_preference_cannot_choose_between_two_task_sources(self):
-        for name in ('.trellis', '.fernspec'):
+        for name in ('.trellis', '.fernflow'):
             (self.project / name / 'tasks').mkdir(parents=True)
         user = 'APPDATA' if os.name == 'nt' else 'XDG_CONFIG_HOME'
-        self.put(Path(os.environ[user]) / 'fernspec/config.json', {'trellis': 'reuse'})
+        self.put(Path(os.environ[user]) / 'fernflow/config.json', {'trellis': 'reuse'})
         with self.assertRaises(ValueError):
             config.resolve(self.project, write=True)
         explicit = config.resolve(self.project, trellis='reuse', write=True)
@@ -115,8 +123,8 @@ class ConfigTests(unittest.TestCase):
     def test_nested_repo_can_target_parent_without_leaking_child_config(self):
         child = self.project / 'packages/api'
         (child / '.git').mkdir(parents=True)
-        self.put(self.project / '.agents/fernspec.json', {'root': 'shared'})
-        self.put(child / '.agents/fernspec.json', {'root': 'child'})
+        self.put(self.project / '.agents/fernflow.json', {'root': 'shared'})
+        self.put(child / '.agents/fernflow.json', {'root': 'child'})
         # 两个仓库都有流程数据时不能猜选；必须显式选择才能继续。
         with self.assertRaisesRegex(ValueError, '--project'):
             config.resolve(child, write=True)
@@ -129,7 +137,7 @@ class ConfigTests(unittest.TestCase):
 
         groups = ('collaborative', 'autonomous', 'archive')
         defaults = config.resolve(self.project).as_dict()
-        shared = self.project / '.agents/fernspec.json'
+        shared = self.project / '.agents/fernflow.json'
         for key in groups:
             self.assertIs(defaults[key]['commit'], True)
             self.assertEqual(defaults['sources'][key + '.commit'], 'default')
@@ -137,7 +145,7 @@ class ConfigTests(unittest.TestCase):
             self.put(shared, {k: {'commit': v} for k, v in zip(groups, flags)})
             cfg = config.resolve(self.project).as_dict()
             self.assertEqual(tuple(cfg[k]['commit'] for k in groups), flags)
-        local = self.project / '.agents/fernspec.local.json'
+        local = self.project / '.agents/fernflow.local.json'
         user = config._user_config()
         self.put(user, {k: {'commit': False} for k in groups})
         self.put(shared, {'collaborative': {'commit': True}, 'archive': {'commit': True}})
@@ -149,6 +157,6 @@ class ConfigTests(unittest.TestCase):
     def test_invalid_commit_policy_never_falls_back_to_enabled(self):
         for value in (None, False, [], {'commmit': False}, {'commit': 'false'},
                       {'commit': 1}, {'commit': None}, {'commit': 0}):
-            self.put(self.project / '.fernspec.json', {'archive': value})
+            self.put(self.project / '.fernflow.json', {'archive': value})
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'archive'):
                 config.resolve(self.project)

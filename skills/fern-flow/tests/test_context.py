@@ -9,7 +9,7 @@ from support import Project, SKILL
 class TestContext(Project):
     def setUp(self):
         super().setUp()
-        self.root = self.repo / '.fernspec'
+        self.root = self.repo / '.fernflow'
 
     def create(self, slug, *options):
         task = self.invoke('create', slug, '--slug', slug, '-d', '测试需求', *options)
@@ -207,7 +207,7 @@ sys.addaudithook(record)
     def test_missing_and_undecodable_prd_do_not_imply_completion(self):
         folder = self.create('incomplete')
         path = folder / 'prd.md'
-        self.assertEqual(path.resolve(), self.repo / '.fernspec/tasks' / folder.name / 'prd.md')
+        self.assertEqual(path.resolve(), self.repo / '.fernflow/tasks' / folder.name / 'prd.md')
         path.unlink()
         for missing in (True, False):
             with self.subTest(missing=missing):

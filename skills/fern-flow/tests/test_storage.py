@@ -1,4 +1,4 @@
-"""FernSpec 任务元数据与原子更新回归。"""
+"""FernFlow 任务元数据与原子更新回归。"""
 
 import json
 import os
@@ -24,14 +24,14 @@ class StorageTests(unittest.TestCase):
                          XDG_CONFIG_HOME=str(home / 'xdg'), APPDATA=str(home / 'appdata'))
         env.start()
         self.addCleanup(env.stop)
-        self.tasks = home / 'project/.fernspec/tasks'
+        self.tasks = home / 'project/.fernflow/tasks'
         self.tasks.mkdir(parents=True)
 
     def test_new_task_round_trip(self):
         task = storage.new_task('导出', 'export', '按筛选条件导出', parent='12-12-center')
         self.assertEqual(task['id'], 'export')
         self.assertEqual(task['status'], 'planning')
-        self.assertEqual((task['priority'], task['creator']), ('P2', 'fernspec'))
+        self.assertEqual((task['priority'], task['creator']), ('P2', 'fernflow'))
         self.assertEqual((task['parent'], task['children']), ('12-12-center', []))
         folder = self.tasks / '12-12-export'
         folder.mkdir()

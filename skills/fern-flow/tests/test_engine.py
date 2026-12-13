@@ -9,7 +9,7 @@ from support import Project
 class TestEngine(Project):
     def setUp(self):
         super().setUp()
-        self.tasks = self.repo / '.fernspec/tasks'
+        self.tasks = self.repo / '.fernflow/tasks'
 
     def create(self, slug, *options):
         result = self.invoke('create', '需求 ' + slug, '--slug', slug, '--description', '独立验收', *options)
@@ -76,13 +76,13 @@ class TestEngine(Project):
         third = self.create('third')
         self.reject('update', second, '--status', 'in_progress')
         self.invoke('link', third, '--depends-on', first, '--depends-on', second)
-        self.assertCountEqual(self.read(third)['meta']['fernspec']['depends_on'], [first, second])
+        self.assertCountEqual(self.read(third)['meta']['fernflow']['depends_on'], [first, second])
         self.invoke('link', third, '--depends-on', second)
-        self.assertEqual(self.read(third)['meta']['fernspec']['depends_on'], [second])
+        self.assertEqual(self.read(third)['meta']['fernflow']['depends_on'], [second])
         self.reject('link', first, '--depends-on', third)
         self.reject('link', third, '--depends-on', 'missing')
         self.invoke('link', third, '--clear-deps')
-        self.assertFalse(self.read(third).get('meta', {}).get('fernspec', {}).get('depends_on'))
+        self.assertFalse(self.read(third).get('meta', {}).get('fernflow', {}).get('depends_on'))
         self.invoke('update', third, '--status', 'in_progress')
         self.reject('link', third, '--depends-on', first)
 
@@ -103,7 +103,7 @@ class TestEngine(Project):
 
     def test_lock_blocks_racing_writes(self):
         task = self.create('owned')
-        (self.tasks / '.fernspec-write.lock').mkdir()
+        (self.tasks / '.fernflow-write.lock').mkdir()
         self.reject('update', task, '--title', '冲突')
         self.assertEqual(self.invoke('context', task)['task']['dir'], task)
 
@@ -179,7 +179,7 @@ class TestEngine(Project):
         self.invoke(*args, 'update', name, '--status', 'in_progress')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['external'], data['external'])
         self.assertEqual(manifest.read_bytes(), before)
-        self.assertFalse((self.repo / '.fernspec').exists())
+        self.assertFalse((self.repo / '.fernflow').exists())
         self.assertFalse((old / '.runtime').exists())
         outside = self.repo / 'src'
         shutil.copytree(folder, outside)

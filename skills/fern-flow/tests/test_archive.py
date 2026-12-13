@@ -1,4 +1,4 @@
-"""FernSpec 清单、归档、恢复和回退边界。"""
+"""FernFlow 清单、归档、恢复和回退边界。"""
 
 import sys
 from datetime import date
@@ -18,7 +18,7 @@ finally:
 class ArchiveTests(Project):
     def setUp(self):
         super().setUp()
-        self.tasks = self.repo / '.fernspec/tasks'
+        self.tasks = self.repo / '.fernflow/tasks'
         self.folder = self.tasks / '12-12-export'
         self.folder.mkdir(parents=True)
         self.record = storage.new_task('导出', 'export', '导出订单', parent='12-12-center')

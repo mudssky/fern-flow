@@ -12,7 +12,7 @@ class TestGuards(Project):
         self.base = self.repo / '.trellis'
         self.tasks = self.base / 'tasks'
         self.tasks.mkdir(parents=True)
-        self.env['FERNSPEC_TRELLIS'] = 'reuse'
+        self.env['FERNFLOW_TRELLIS'] = 'reuse'
 
     def create(self, slug, *args):
         return self.invoke('create', slug, '-d', '验证任务', '--slug', slug, *args)['dir']
@@ -54,7 +54,7 @@ class TestGuards(Project):
     def test_nested_trellis_requires_explicit_project(self):
         nested = self.repo / 'packages/api/.trellis'
         nested.mkdir(parents=True)
-        (self.repo / '.fernspec.json').write_text(
+        (self.repo / '.fernflow.json').write_text(
             '{"paths":{"tasks":"packages/api/.trellis/tasks"}}', encoding='utf-8')
         self.invoke('create', '拒绝跨项目', '-d', '不能跳过子仓门禁', ok=False)
         self.assertFalse((nested / 'tasks').exists())
@@ -119,7 +119,7 @@ class TestGuards(Project):
     def test_source_tree_cannot_be_treated_as_an_existing_task(self):
         src = self.repo / 'src'
         src.mkdir()
-        (self.repo / '.fernspec.json').write_text('{"paths":{"tasks":"src"}}', encoding='utf-8')
+        (self.repo / '.fernflow.json').write_text('{"paths":{"tasks":"src"}}', encoding='utf-8')
         for name in ('module', '12-01-missing-prd'):
             folder = src / name
             folder.mkdir()
@@ -153,13 +153,13 @@ class TestGuards(Project):
         spec.mkdir()
         guide = spec / 'index.md'
         guide.write_text('规范', encoding='utf-8')
-        self.env['FERNSPEC_TRELLIS'] = 'spec-only'
+        self.env['FERNFLOW_TRELLIS'] = 'spec-only'
         name = self.create('isolated')
         context = self.invoke('context', name)
         self.assertIn(str(guide), context['references'])
-        self.assertTrue((self.repo / '.fernspec/tasks' / name).is_dir())
+        self.assertTrue((self.repo / '.fernflow/tasks' / name).is_dir())
         self.assertFalse(list(self.tasks.iterdir()))
-        self.env['FERNSPEC_TRELLIS'] = 'reuse'
+        self.env['FERNFLOW_TRELLIS'] = 'reuse'
         name = self.create('shared')
         self.invoke('update', name, '--status', 'in_progress')
         self.invoke('update', name, '--status', 'completed', '--verified')

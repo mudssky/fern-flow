@@ -1,4 +1,4 @@
-"""FernSpec 任务元数据：只负责单记录协议和文件写入，不推断工作流状态。"""
+"""FernFlow 任务元数据：只负责单记录协议和文件写入，不推断工作流状态。"""
 
 from __future__ import annotations
 
@@ -74,14 +74,14 @@ def _validated(record: dict) -> dict:
         data['children'] = []
     _references(data['children'], 'children')
     meta = data.get('meta', {})
-    if not isinstance(meta, dict) or not isinstance(meta.get('fernspec', {}), dict):
-        raise ValueError('meta 和 meta.fernspec 必须为对象')
-    _references(meta.get('fernspec', {}).get('depends_on', []), 'meta.fernspec.depends_on')
+    if not isinstance(meta, dict) or not isinstance(meta.get('fernflow', {}), dict):
+        raise ValueError('meta 和 meta.fernflow 必须为对象')
+    _references(meta.get('fernflow', {}).get('depends_on', []), 'meta.fernflow.depends_on')
     return data
 
 
 def new_task(title: str, slug: str, description: str, *, parent: str | None = None,
-             priority: str = 'P2', creator: str = 'fernspec') -> dict:
+             priority: str = 'P2', creator: str = 'fernflow') -> dict:
     """按 Trellis 字段协议创建内存中的规划任务，不读取 Git 或写入文件。"""
     creator = _text(creator, 'creator').strip()
     return _validated({

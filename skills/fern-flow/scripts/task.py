@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FernSpec 的内部命令。相对路径基于调用项目，不依赖技能安装位置。"""
+"""FernFlow 的内部命令。相对路径基于调用项目，不依赖技能安装位置。"""
 
 import argparse
 import json
@@ -44,7 +44,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument('--slug')
     create.add_argument('--description', '-d', required=True)
     create.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'], default='P2')
-    create.add_argument('--creator', default='fernspec')
+    create.add_argument('--creator', default='fernflow')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
     link = commands.add_parser('link', help='重挂或替换前置依赖')
@@ -78,7 +78,7 @@ def execute(args: argparse.Namespace):
     if args.action == 'config':
         return cfg.as_dict()
     for warning in cfg.warnings:
-        print(f'FernSpec: {warning}', file=sys.stderr)
+        print(f'FernFlow: {warning}', file=sys.stderr)
     if args.action == 'commit':
         from commits import commit
         return commit(cfg, args)
@@ -90,7 +90,7 @@ def execute(args: argparse.Namespace):
     if args.action == 'list':
         rows = db.listing(args.archived, args.tree, args.pending_archive)
         for error in db.errors.values():
-            print(f'FernSpec: 列表不完整，{error}', file=sys.stderr)
+            print(f'FernFlow: 列表不完整，{error}', file=sys.stderr)
         return rows
     if args.action == 'validate':
         return db.verify(args.name)
@@ -106,7 +106,7 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, default=str))
         return 0
     except (ValueError, OSError) as exc:
-        print(f'FernSpec: {exc}', file=sys.stderr)
+        print(f'FernFlow: {exc}', file=sys.stderr)
         return 1
 
 
