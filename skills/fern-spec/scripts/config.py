@@ -10,6 +10,7 @@ from pathlib import Path
 _SHARED = (".agents/fernspec.json", ".agents/fernspec/config.json",
            ".fernspec.json", ".fernspec/config.json")
 _LOCAL = ".agents/fernspec.local.json"
+COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
 
 
@@ -23,12 +24,16 @@ class Config:
     spec: Path
     trellis: str
     language: str
+    commits: dict[str, bool]
     sources: dict[str, str]
     warnings: list[str]
 
     def as_dict(self) -> dict:
         """返回可直接序列化为 JSON 的配置快照。"""
-        return {k: str(v) if isinstance(v, Path) else v for k, v in asdict(self).items()}
+        result = asdict(self)
+        for key, enabled in result.pop("commits").items():
+            result[key] = {"commit": enabled}
+        return {k: str(v) if isinstance(v, Path) else v for k, v in result.items()}
 
 
 def _user_config() -> Path:
@@ -88,7 +93,7 @@ def _inside(project: Path, value: str, *, write: bool = False) -> Path:
     return target
 
 
-def _read(path: Path, warnings: list[str]) -> dict[str, str]:
+def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
@@ -98,12 +103,18 @@ def _read(path: Path, warnings: list[str]) -> dict[str, str]:
     if data.get("version", 1) != 1:
         raise ValueError(f"不支持的配置版本：{path}")
     paths = data.get("paths", {})
-    unknown = data.keys() - {"version", "root", "language", "trellis", "paths"}
+    unknown = data.keys() - {"version", "root", "language", "trellis", "paths", *COMMIT_GROUPS}
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
         warnings.append(f"{path} 忽略未知字段：{', '.join(sorted(unknown))}")
     values = {k: data[k] for k in ("root", "language", "trellis") if k in data}
     values.update({k: paths[k] for k in ("tasks", "spec") if k in paths})
+    for group in COMMIT_GROUPS:
+        options = data.get(group, {})
+        if not isinstance(options, dict) or options.keys() - {"commit"}:
+            raise ValueError(f"{path} 的 {group} 必须是仅支持 commit 的 JSON 对象")
+        if "commit" in options:
+            values[f"{group}.commit"] = options["commit"]
     return values
 
 
@@ -123,8 +134,17 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     sources = {"project": "--project" if explicit else "discovery",
                "trellis": "default", "language": "default"}
 
+    commits = dict.fromkeys(COMMIT_GROUPS, True)
+    sources.update({f"{group}.commit": "default" for group in commits})
+
     def apply(fields: dict, source: str) -> None:
         for key, value in fields.items():
+            if key.endswith(".commit"):
+                if not isinstance(value, bool):
+                    raise ValueError(f"{source} 的 {key} 必须是布尔值")
+                commits[key.removesuffix(".commit")] = value
+                sources[key] = source
+                continue
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{source} 的 {key} 必须是非空字符串")
             if key == "trellis" and value not in _POLICIES:
@@ -187,4 +207,4 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             raise ValueError('任务路径与 Trellis 接入策略冲突，请检查 root 和 paths.tasks')
     if tasks.is_relative_to(spec) or spec.is_relative_to(tasks):
         raise ValueError(f"任务和规范目录不可重叠：{tasks}、{spec}")
-    return Config(project, dirs["root"], tasks, spec, policy, values["language"], sources, warnings)
+    return Config(project, dirs["root"], tasks, spec, policy, values["language"], commits, sources, warnings)

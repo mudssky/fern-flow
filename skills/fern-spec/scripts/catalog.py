@@ -103,13 +103,16 @@ class Catalog:
         return {'dir': name, 'title': record['title'], 'status': record['status'],
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
+                'pending_archive': name not in self.archived and delivered(record),
                 'resolution': record.get('meta', {}).get('fernspec', {}).get('resolution')}
 
-    def listing(self, history: bool, tree: bool) -> list[dict]:
+    def listing(self, history: bool, tree: bool, pending_archive: bool = False) -> list[dict]:
         """可按树形顺序附带深度，异常关系不会造成无限遍历或隐藏孤儿。"""
         if history:
             self.load_history()
         keys = self.archived & self.records.keys() if history else self.records.keys() - self.archived
+        if pending_archive:
+            keys = {k for k in keys if k not in self.archived and delivered(self.records[k])}
         if not tree:
             return [self.summary(k) for k in sorted(keys)]
         roots = sorted(k for k in keys if self.records[k]['parent'] not in keys)

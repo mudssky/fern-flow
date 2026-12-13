@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from config import resolve
+from config import COMMIT_GROUPS, resolve
 
 
 def parser() -> argparse.ArgumentParser:
@@ -20,9 +20,20 @@ def parser() -> argparse.ArgumentParser:
     commands = cli.add_subparsers(dest='action', required=True)
     config = commands.add_parser('config', help='只读查看配置及来源')
     config.add_argument('query', choices=['current'], nargs='?', default='current')
+    commit = commands.add_parser('commit', help='预览或执行指定任务的本地提交', allow_abbrev=False)
+    commit.add_argument('kind', choices=COMMIT_GROUPS)
+    commit.add_argument('--task', action='append', required=True, help='已验收任务，归档批次可重复')
+    commit.add_argument('--file', action='append', default=[], help='工作提交的项目相对文件，可重复')
+    commit.add_argument('-m', '--message', required=True)
+    override = commit.add_mutually_exclusive_group()
+    override.add_argument('--commit', dest='override', action='store_true', default=None)
+    override.add_argument('--no-commit', dest='override', action='store_false')
+    commit.add_argument('--apply', action='store_true', help='按生效策略执行本地提交')
     listing = commands.add_parser('list', help='查看任务，不读取正文')
     listing.add_argument('--tree', action='store_true')
-    listing.add_argument('--archived', action='store_true')
+    scope = listing.add_mutually_exclusive_group()
+    scope.add_argument('--archived', action='store_true')
+    scope.add_argument('--pending-archive', action='store_true', help='仅看已正常完成、尚未归档的任务')
     commands.add_parser('validate', help='验证元数据和引用').add_argument('name', nargs='?')
     context = commands.add_parser('context', help='按工作阶段加载上下文')
     context.add_argument('name')
@@ -62,18 +73,22 @@ def parser() -> argparse.ArgumentParser:
 def execute(args: argparse.Namespace):
     """解析本次调用的数据源并执行单一操作。"""
     write = args.action in ('create', 'update', 'link', 'archive', 'restore')
-    cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis, write=write)
+    cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis,
+                  write=write or args.action == 'commit')
     if args.action == 'config':
         return cfg.as_dict()
     for warning in cfg.warnings:
         print(f'FernSpec: {warning}', file=sys.stderr)
+    if args.action == 'commit':
+        from commits import commit
+        return commit(cfg, args)
     if write:
         from engine import mutate
         return mutate(cfg, args)
     from catalog import Catalog
     db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'))
     if args.action == 'list':
-        rows = db.listing(args.archived, args.tree)
+        rows = db.listing(args.archived, args.tree, args.pending_archive)
         for error in db.errors.values():
             print(f'FernSpec: 列表不完整，{error}', file=sys.stderr)
         return rows

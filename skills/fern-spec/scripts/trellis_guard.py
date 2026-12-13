@@ -52,17 +52,17 @@ def _check_pointer(path: Path, tasks: Path, name: str, *, legacy: bool = False) 
     # 旧指针可只存目录名；现代记录一般使用项目相对路径。不可对子串做匹配。
     current = Path(os.path.normpath(ref.strip().replace('\\', '/')))
     if current in (Path(name), Path('tasks') / name, Path('.trellis/tasks') / name, tasks / name):
-        raise ValueError(f'请先通过 Trellis 释放关联会话：{path.name}')
+        raise ValueError(f'任务仍被会话占用，拒绝归档：{path.name}')
 
 
 def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> None:
-    """校验共享库版本、开工清单或归档条件；无法判定时交还原项目工作流。"""
+    """校验共享库版本、开工清单或归档条件；无法判定时拒绝对应写入。"""
     base = cfg.project / '.trellis'
     if cfg.tasks != base / 'tasks':
         return
     version = base / '.version'
     if _present(version) and version.read_text(encoding='utf-8').strip() != '0.6.17':
-        raise ValueError('未验证的 Trellis 模板版本，请使用原项目工作流')
+        raise ValueError('未验证的 Trellis 模板版本，拒绝写入共享库')
     if action == 'start':
         for kind in ('implement', 'check'):
             manifest = cfg.tasks / name / f'{kind}.jsonl'
@@ -71,7 +71,7 @@ def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> No
                 if not rows or not all(isinstance(row, dict) and all(
                         isinstance(row.get(key), str) and row[key].strip() for key in ('file', 'reason')
                 ) for row in rows):
-                    raise ValueError(f'先用 Trellis 补充上下文：{manifest}')
+                    raise ValueError(f'开工清单缺少有效的 file/reason：{manifest}')
     if action != 'archive':
         return
     if record is None:
@@ -79,7 +79,7 @@ def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> No
     branch = (record.get('branch') or '').strip()
     base_branch = (record.get('base_branch') or '').strip()
     if base_branch and (not branch or branch == base_branch):
-        raise ValueError('无法核实 branch 与 base_branch 的归档条件，请通过 Trellis 原生流程归档')
+        raise ValueError('无法核实 branch 与 base_branch 的归档条件，拒绝移动任务')
     _check_pointer(base / '.current-task', cfg.tasks, name, legacy=True)
     runtime = base / '.runtime'
     sessions = runtime / 'sessions'

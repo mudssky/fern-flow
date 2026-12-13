@@ -123,3 +123,32 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.resolve(child, project=child).root, child / 'child')
         parent = config.resolve(child, project=self.project)
         self.assertEqual((parent.project, parent.root), (self.project, self.project / 'shared'))
+
+    def test_commit_switches_are_independent_and_track_sources(self):
+        from itertools import product
+
+        groups = ('collaborative', 'autonomous', 'archive')
+        defaults = config.resolve(self.project).as_dict()
+        shared = self.project / '.agents/fernspec.json'
+        for key in groups:
+            self.assertIs(defaults[key]['commit'], True)
+            self.assertEqual(defaults['sources'][key + '.commit'], 'default')
+        for flags in product((False, True), repeat=3):
+            self.put(shared, {k: {'commit': v} for k, v in zip(groups, flags)})
+            cfg = config.resolve(self.project).as_dict()
+            self.assertEqual(tuple(cfg[k]['commit'] for k in groups), flags)
+        local = self.project / '.agents/fernspec.local.json'
+        user = config._user_config()
+        self.put(user, {k: {'commit': False} for k in groups})
+        self.put(shared, {'collaborative': {'commit': True}, 'archive': {'commit': True}})
+        self.put(local, {'archive': {'commit': False}})
+        cfg = config.resolve(self.project).as_dict()
+        self.assertEqual(tuple(cfg[k]['commit'] for k in groups), (True, False, False))
+        self.assertEqual([cfg['sources'][k + '.commit'] for k in groups], list(map(str, (shared, user, local))))
+
+    def test_invalid_commit_policy_never_falls_back_to_enabled(self):
+        for value in (None, False, [], {'commmit': False}, {'commit': 'false'},
+                      {'commit': 1}, {'commit': None}, {'commit': 0}):
+            self.put(self.project / '.fernspec.json', {'archive': value})
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'archive'):
+                config.resolve(self.project)

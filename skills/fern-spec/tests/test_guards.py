@@ -147,3 +147,25 @@ class TestGuards(Project):
         self.link_path(prd, self.tasks / child / 'prd.md')
         self.invoke('update', parent, '--title', '不能修改', ok=False)
         self.assertEqual({p: p.read_bytes() for p in self.tasks.glob('*/task.json')}, before)
+
+    def test_one_workflow_spec_only_or_reuse_with_session_conflict(self):
+        spec = self.base / 'spec'
+        spec.mkdir()
+        guide = spec / 'index.md'
+        guide.write_text('规范', encoding='utf-8')
+        self.env['FERNSPEC_TRELLIS'] = 'spec-only'
+        name = self.create('isolated')
+        context = self.invoke('context', name)
+        self.assertIn(str(guide), context['references'])
+        self.assertTrue((self.repo / '.fernspec/tasks' / name).is_dir())
+        self.assertFalse(list(self.tasks.iterdir()))
+        self.env['FERNSPEC_TRELLIS'] = 'reuse'
+        name = self.create('shared')
+        self.invoke('update', name, '--status', 'in_progress')
+        self.invoke('update', name, '--status', 'completed', '--verified')
+        pointer = self.base / '.current-task'
+        pointer.write_text(name, encoding='utf-8')
+        error = self.invoke('archive', name, ok=False)
+        self.assertIn('会话占用', error)
+        self.assertEqual(pointer.read_text(encoding='utf-8'), name)
+        self.assertEqual(self.invoke('list', '--pending-archive')[0]['dir'], name)

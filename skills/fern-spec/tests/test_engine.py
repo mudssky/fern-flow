@@ -184,3 +184,27 @@ class TestEngine(Project):
         outside = self.repo / 'src'
         shutil.copytree(folder, outside)
         self.reject(*args, 'archive', '../../src', '--resolution', 'cancelled', '--reason', '越界')
+
+    def test_pending_archive_is_derived_not_an_instruction_to_move(self):
+        parent = self.create('suite')
+        child = self.create('export', '--parent', parent)
+        for resolution in ('cancelled', 'superseded'):
+            other = self.create(resolution)
+            self.invoke('archive', other, '--resolution', resolution, '--reason', '范围调整')
+        pending = ('list', '--pending-archive', '--tree')
+        self.assertEqual(self.invoke(*pending), [])
+        self.reject(*pending, '--archived')
+        for name in (child, parent):
+            self.invoke('update', name, '--status', 'in_progress')
+            self.assertFalse(self.invoke('context', name, '--level', 'brief')['task']['pending_archive'])
+            result = self.invoke('update', name, '--status', 'completed', '--verified')
+            self.assertTrue(result['pending_archive'])
+            self.assertTrue(self.invoke('context', name, '--level', 'brief')['task']['pending_archive'])
+            if name == child:
+                self.assertEqual([(r['dir'], r['depth']) for r in self.invoke(*pending)], [(child, 0)])
+        self.assertEqual([(r['dir'], r['depth']) for r in self.invoke(*pending)], [(parent, 0), (child, 1)])
+        for name in (child, parent):
+            self.assertFalse(self.invoke('archive', name)['pending_archive'])
+        self.assertEqual(self.invoke(*pending), [])
+        self.assertFalse(any(r['pending_archive'] for r in self.invoke('list', '--archived')))
+        self.assertFalse(self.invoke('restore', parent)['pending_archive'])
