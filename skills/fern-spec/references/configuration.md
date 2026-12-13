@@ -30,7 +30,17 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 {"version": 1, "trellis": "spec-only", "language": "zh-CN"}
 ```
 
-可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。已有强制工作流、版本不匹配或不能安全更新时交回项目入口。不要同时用两个工具写同一个任务库。
+可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。选用 FernSpec 后只走这一套流程。若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突，停止相应写入。不改会话指针、不另开任务库绕过。
+
+## 本地提交偏好
+
+可省略的默认值：
+
+```json
+{"collaborative":{"commit":true},"autonomous":{"commit":true},"archive":{"commit":true}}
+```
+
+三项依次控制协作开发、全自主开发、两种模式下归档后的记录提交。例如只设 `{"collaborative":{"commit":false}}` 不影响后两者。每组只支持布尔 `commit`；错拼子键、字符串、数字和 null 均拒绝。按本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `archive.commit` 等标明来源。配置不授予开工、全自主、归档或远端权限。本次明确要求优先，见[提交规则](commits.md)。
 
 ## 一次配置
 
