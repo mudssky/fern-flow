@@ -10,6 +10,27 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+ARCHIVE_MONTH_RE = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
+TASK_DIR_RE = re.compile(r'(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])-(.+)')
+_FENCE_RE = re.compile(r'`{3,}|~{3,}')
+
+
+def is_link(info: os.stat_result) -> bool:
+    """判断 lstat 结果是否为符号链接或 Windows 重解析点。"""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
+def step_fence(stripped: str, fence: str) -> tuple[str, bool]:
+    """推进 Markdown 代码围栏状态；返回 (新围栏, 当前行是否位于围栏边界或围栏内)。"""
+    if fence:
+        if stripped.startswith(fence) and not stripped.strip(fence[0]):
+            return '', True
+        return fence, True
+    opening = _FENCE_RE.match(stripped)
+    if opening:
+        return opening[0], True
+    return '', False
+
 
 def check_name(name: str) -> str:
     """验证任务目录名或引用是跨平台安全的单一路径片段，原样返回。"""
@@ -103,14 +124,14 @@ def _task_path(folder: Path) -> Path:
     # 不先 resolve，避免隐藏任务目录或祖先目录中的符号链接。
     for part in (*reversed(folder.parents), folder):
         info = part.lstat()
-        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+        if not stat.S_ISDIR(info.st_mode) or is_link(info):
             raise ValueError(f'任务路径不允许链接或非目录：{part}')
     path = folder / 'task.json'
     try:
         info = path.lstat()
     except FileNotFoundError:
         return path
-    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+    if not stat.S_ISREG(info.st_mode) or is_link(info):
         raise ValueError(f'任务文件不允许链接或非普通文件：{path}')
     return path
 
@@ -122,9 +143,18 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
     return data
 
 
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f'非法 JSON 常量：{value}')
+
+
+def load_strict_json(text: str) -> object:
+    """严格解析 JSON，拒绝重复键与 NaN/Infinity 等非标准常量。"""
+    return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+
+
 def _decode(raw: bytes, path: Path) -> dict:
     try:
-        data = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object)
+        data = load_strict_json(raw.decode('utf-8'))
         # 除 NaN、Infinity 外，过大指数也可能被解码成无穷值，不能写回。
         json.dumps(data, allow_nan=False, ensure_ascii=False).encode('utf-8')
         return _validated(data)

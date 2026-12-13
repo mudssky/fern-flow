@@ -26,3 +26,9 @@ class TestEntry(Project):
         self.invoke('config', ok=False)
         self.assertFalse((self.repo / '.fernflow').exists())
         self.invoke('bogus', ok=False)
+
+    def test_subcommands_reject_abbreviated_options(self):
+        name = self.invoke('create', '缩写测试', '--slug', 'abbrev', '-d', '验收')['dir']
+        self.invoke('update', name, '--stat', 'in_progress', ok=False)
+        self.invoke('archive', name, '--res', 'cancelled', '--reason', '取消', ok=False)
+        self.invoke('list', '--arch', ok=False)

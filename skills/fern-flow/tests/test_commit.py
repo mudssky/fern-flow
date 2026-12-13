@@ -190,3 +190,34 @@ class TestCommit(Project):
         (self.repo / '.trellis/tasks').mkdir(parents=True)
         self.work(name, 'code', '--apply', ok=False)
         self.assertEqual(self.git('log', '--format=%s'), 'pointer\nseed')
+
+    def test_cancelled_and_superseded_archive_commits_and_invalid_rejects(self):
+        cancelled = self.create('drop')
+        superseded = self.create('old')
+        (self.repo / '.fernflow/tasks' / cancelled / 'prd.md').write_text(
+            '# 取消项\n- [ ] 未完成清单\n', encoding='utf-8')
+        (self.repo / 'biz.py').write_text('x = 1\n', encoding='utf-8')
+        self.invoke('archive', cancelled, '--resolution', 'cancelled', '--reason', '需求取消')
+        self.invoke('archive', superseded, '--resolution', 'superseded', '--reason', '由新方案替代')
+        self.work(cancelled, 'biz.py', '--apply', ok=False)
+        self.invoke('commit', 'archive', '--task', cancelled, '--file', 'biz.py',
+                    '-m', 'bad', '--apply', ok=False)
+        preview = self.invoke('commit', 'archive', '--task', cancelled, '--task', superseded, '-m', 'close')
+        self.assertEqual(preview['status'], 'preview')
+        result = self.invoke('commit', 'archive', '--task', cancelled, '--task', superseded,
+                             '-m', 'close non-delivered', '--apply')
+        self.assertEqual(result['status'], 'committed')
+        self.assertEqual(self.git('status', '--porcelain', '--', 'biz.py'), '?? biz.py')
+        # 非法非交付归档（缺少非空 reason 或未标记 completed）必须拒绝提交。
+        bad = self.create('invalid')
+        self.invoke('archive', bad, '--resolution', 'cancelled', '--reason', '临时')
+        archived_dir = next((self.repo / '.fernflow/tasks/archive').rglob(bad))
+        meta_path = archived_dir / 'task.json'
+        data = json.loads(meta_path.read_text(encoding='utf-8'))
+        data['meta']['fernflow']['reason'] = '   '
+        meta_path.write_text(json.dumps(data), encoding='utf-8')
+        self.invoke('commit', 'archive', '--task', bad, '-m', 'bad reason', '--apply', ok=False)
+        data['meta']['fernflow']['reason'] = '有原因但状态不对'
+        data['status'] = 'planning'
+        meta_path.write_text(json.dumps(data), encoding='utf-8')
+        self.invoke('commit', 'archive', '--task', bad, '-m', 'bad status', '--apply', ok=False)

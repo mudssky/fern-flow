@@ -127,7 +127,7 @@ sys.addaudithook(record)
             '# 订单导出\n## 已确认决策\n导出为 CSV\n## 待确认问题\n是否允许取消\n'
             '## 验收标准\n- [ ] 跨租户拒绝访问\n## 验收标准\n- [ ] 空列表可下载\n', encoding='utf-8')
         (folder / 'implement.md').write_text(
-            '# 开发\n## 示例\n```md\n## 下一步\n- [ ] 伪任务\n```\n'
+            '# 开发\n## 示例\n' + '无关背景说明。' * 500 + '\n```md\n## 下一步\n- [ ] 伪任务\n```\n'
             '## 下一步\n验证空列表\n## 验证结果\n隔离测试通过\n', encoding='utf-8')
         for phase, expected in [('brainstorm', ['导出为 CSV', '是否允许取消']),
                                 ('implement', ['验证空列表']),
@@ -140,6 +140,15 @@ sys.addaudithook(record)
                     self.assertIn(marker, body)
                 if phase == 'implement':
                     self.assertNotIn('伪任务', body)
+
+    def test_small_current_doc_keeps_custom_headings_without_omission_warning(self):
+        folder = self.create('cache')
+        (folder / 'prd.md').write_text(
+            '# 缓存优化\n## Goal\n减少重复查询\n## 缓存策略\n热点键 TTL 设为 60 秒\n',
+            encoding='utf-8')
+        data = self.invoke('context', folder.name, '--phase', 'implement')
+        self.assertIn('热点键 TTL 设为 60 秒', data['documents']['prd.md'])
+        self.assertFalse(any('未选章节' in w for w in data['warnings']), data['warnings'])
 
     def test_archived_dependency_and_reference_navigation(self):
         dep = self.create('api')

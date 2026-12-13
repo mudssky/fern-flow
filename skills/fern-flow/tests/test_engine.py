@@ -208,3 +208,23 @@ class TestEngine(Project):
         self.assertEqual(self.invoke(*pending), [])
         self.assertFalse(any(r['pending_archive'] for r in self.invoke('list', '--archived')))
         self.assertFalse(self.invoke('restore', parent)['pending_archive'])
+
+    def test_slug_selection_requires_date_prefix_and_ascii_archive_month(self):
+        legacy = self.tasks / 'legacy-export'
+        legacy.mkdir(parents=True)
+        (legacy / 'prd.md').write_text('# 旧目录\n## Goal\n历史内容\n', encoding='utf-8')
+        (legacy / 'task.json').write_text(json.dumps({
+            'id': 'legacy-export', 'name': 'legacy-export', 'title': '旧目录',
+            'description': '历史', 'status': 'planning', 'parent': None, 'children': [], 'meta': {},
+        }), encoding='utf-8')
+        # 非 MM-DD- 前缀不能通过 k[6:] 误命中，仅支持完整目录名读取。
+        self.invoke('context', '-export', ok=False)
+        self.assertEqual(self.invoke('context', 'legacy-export', '--level', 'brief')['task']['dir'], 'legacy-export')
+        # 非 ASCII 数字月份目录不得被当作归档月份扫描。
+        weird = self.tasks / 'archive' / '２０２６-12' / '12-13-unicode'
+        weird.mkdir(parents=True)
+        (weird / 'task.json').write_text(json.dumps({
+            'id': 'unicode', 'name': 'unicode', 'title': '全角月份',
+            'description': '忽略', 'status': 'completed', 'parent': None, 'children': [], 'meta': {},
+        }), encoding='utf-8')
+        self.assertEqual(self.invoke('list', '--archived'), [])

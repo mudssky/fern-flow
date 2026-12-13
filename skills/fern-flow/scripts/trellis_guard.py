@@ -1,11 +1,13 @@
 """在共享任务库写入前检查 Trellis 原生约束，不执行其脚本或改动会话。"""
 
-import json
 import os
 import stat
 from pathlib import Path
 
 from config import Config
+from storage import is_link, load_strict_json
+
+_VERIFIED_VERSIONS = ('0.6.17',)
 
 
 def _present(path: Path, *, directory: bool = False) -> bool:
@@ -14,20 +16,9 @@ def _present(path: Path, *, directory: bool = False) -> bool:
     except FileNotFoundError:
         return False
     expected = stat.S_ISDIR if directory else stat.S_ISREG
-    if not expected(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+    if not expected(info.st_mode) or is_link(info):
         raise ValueError(f'无法安全核实 Trellis 路径，拒绝链接或异常类型：{path}')
     return True
-
-
-def _unique(pairs: list[tuple]) -> dict:
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError('重复的 JSON 字段')
-    return data
-
-
-def _invalid_constant(value: str) -> None:
-    raise ValueError(f'非法 JSON 常量：{value}')
 
 
 def _check_pointer(path: Path, tasks: Path, name: str, *, legacy: bool = False) -> None:
@@ -38,7 +29,7 @@ def _check_pointer(path: Path, tasks: Path, name: str, *, legacy: bool = False) 
         if legacy:
             ref = text.strip()
         else:
-            session = json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+            session = load_strict_json(text)
             if not isinstance(session, dict):
                 raise ValueError('会话必须是 JSON 对象')
             ref = session.get('current_task')
@@ -61,13 +52,18 @@ def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> No
     if cfg.tasks != base / 'tasks':
         return
     version = base / '.version'
-    if _present(version) and version.read_text(encoding='utf-8').strip() != '0.6.17':
-        raise ValueError('未验证的 Trellis 模板版本，拒绝写入共享库')
+    if _present(version):
+        actual = version.read_text(encoding='utf-8').strip()
+        if actual not in _VERIFIED_VERSIONS:
+            supported = ', '.join(_VERIFIED_VERSIONS)
+            raise ValueError(
+                f'未验证的 Trellis 模板版本：{actual or "<空>"}（已验证：{supported}），拒绝写入共享库'
+            )
     if action == 'start':
         for kind in ('implement', 'check'):
             manifest = cfg.tasks / name / f'{kind}.jsonl'
             if _present(manifest):
-                rows = [json.loads(s) for s in manifest.read_text(encoding='utf-8').splitlines() if s.strip()]
+                rows = [load_strict_json(s) for s in manifest.read_text(encoding='utf-8').splitlines() if s.strip()]
                 if not rows or not all(isinstance(row, dict) and all(
                         isinstance(row.get(key), str) and row[key].strip() for key in ('file', 'reason')
                 ) for row in rows):

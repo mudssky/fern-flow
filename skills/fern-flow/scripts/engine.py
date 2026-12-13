@@ -10,7 +10,7 @@ import archive
 import relations
 from catalog import Catalog
 from config import Config
-from storage import check_name, new_task, save_tasks
+from storage import TASK_DIR_RE, check_name, is_link, new_task, save_tasks
 from trellis_guard import guard
 
 
@@ -32,11 +32,11 @@ def writing(tasks: Path, *, create: bool):
 
 def _require_task(folder: Path) -> None:
     # 自定义任务根可能指向源码目录。仅有同名 JSON 不能证明目录归任务引擎管理。
-    if not re.fullmatch(r'(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])-.+', folder.name):
+    if not TASK_DIR_RE.fullmatch(folder.name):
         raise ValueError(f'任务目录名必须为 MM-DD-名称：{folder}')
     doc = folder / 'prd.md'
     info = doc.lstat()
-    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+    if not stat.S_ISREG(info.st_mode) or is_link(info):
         raise ValueError(f'任务必须包含非链接的普通 prd.md：{folder}')
 
 

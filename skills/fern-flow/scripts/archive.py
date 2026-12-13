@@ -10,14 +10,13 @@ from pathlib import Path
 import storage
 
 
-_FENCE = re.compile(r'(`{3,}|~{3,})')
 _ITEM = re.compile(r'(?:[-+*]|\d+[.)])\s+\[([ \t~xX-]?)\](?=\s|$)')
 _PLACEHOLDER = re.compile(r'(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[xX]\]\s*)?(?:\*\*)?TBD\b', re.I)
 
 
 def _mode(path: Path) -> int:
     info = path.lstat()
-    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+    if storage.is_link(info):
         raise ValueError(f'任务路径不允许链接：{path}')
     return info.st_mode
 
@@ -38,13 +37,8 @@ def _check_document(path: Path, *, optional: bool = False) -> None:
     fence = ''
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
-        if fence:
-            if line.startswith(fence) and not line.strip(fence[0]):
-                fence = ''
-            continue
-        opening = _FENCE.match(line)
-        if opening:
-            fence = opening[0]
+        fence, fenced = storage.step_fence(line, fence)
+        if fenced:
             continue
         item = _ITEM.match(line)
         if item and item[1].lower() != 'x':
@@ -88,9 +82,7 @@ def relocate(tasks: Path, source: Path, record: dict, *, restore: bool = False) 
     tasks, source = tasks.absolute(), source.absolute()
     archive = tasks / 'archive'
     if restore:
-        if source.parent.parent != archive or not re.fullmatch(
-            r'[0-9]{4}-(?:0[1-9]|1[0-2])', source.parent.name
-        ):
+        if source.parent.parent != archive or not storage.ARCHIVE_MONTH_RE.fullmatch(source.parent.name):
             raise ValueError(f'不是按月归档的任务目录：{source}')
         target = tasks / source.name
     else:

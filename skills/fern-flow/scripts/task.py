@@ -18,9 +18,13 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument('--root', help='数据根，相对于项目')
     cli.add_argument('--trellis', choices=['ask', 'reuse', 'spec-only', 'ignore'])
     commands = cli.add_subparsers(dest='action', required=True)
-    config = commands.add_parser('config', help='只读查看配置及来源')
+
+    def sub(name: str, **kwargs) -> argparse.ArgumentParser:
+        return commands.add_parser(name, allow_abbrev=False, **kwargs)
+
+    config = sub('config', help='只读查看配置及来源')
     config.add_argument('query', choices=['current'], nargs='?', default='current')
-    commit = commands.add_parser('commit', help='预览或执行指定任务的本地提交', allow_abbrev=False)
+    commit = sub('commit', help='预览或执行指定任务的本地提交')
     commit.add_argument('kind', choices=COMMIT_GROUPS)
     commit.add_argument('--task', action='append', required=True, help='已验收任务，归档批次可重复')
     commit.add_argument('--file', action='append', default=[], help='工作提交的项目相对文件，可重复')
@@ -29,17 +33,17 @@ def parser() -> argparse.ArgumentParser:
     override.add_argument('--commit', dest='override', action='store_true', default=None)
     override.add_argument('--no-commit', dest='override', action='store_false')
     commit.add_argument('--apply', action='store_true', help='按生效策略执行本地提交')
-    listing = commands.add_parser('list', help='查看任务，不读取正文')
+    listing = sub('list', help='查看任务，不读取正文')
     listing.add_argument('--tree', action='store_true')
     scope = listing.add_mutually_exclusive_group()
     scope.add_argument('--archived', action='store_true')
     scope.add_argument('--pending-archive', action='store_true', help='仅看已正常完成、尚未归档的任务')
-    commands.add_parser('validate', help='验证元数据和引用').add_argument('name', nargs='?')
-    context = commands.add_parser('context', help='按工作阶段加载上下文')
+    sub('validate', help='验证元数据和引用').add_argument('name', nargs='?')
+    context = sub('context', help='按工作阶段加载上下文')
     context.add_argument('name')
     context.add_argument('--level', choices=['brief', 'standard', 'full'], default='standard')
     context.add_argument('--phase', choices=['brainstorm', 'implement', 'finish'])
-    create = commands.add_parser('create', help='创建规划任务')
+    create = sub('create', help='创建规划任务')
     create.add_argument('title')
     create.add_argument('--slug')
     create.add_argument('--description', '-d', required=True)
@@ -47,7 +51,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument('--creator', default='fernflow')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
-    link = commands.add_parser('link', help='重挂或替换前置依赖')
+    link = sub('link', help='重挂或替换前置依赖')
     link.add_argument('name')
     parent = link.add_mutually_exclusive_group()
     parent.add_argument('--parent')
@@ -55,18 +59,18 @@ def parser() -> argparse.ArgumentParser:
     deps = link.add_mutually_exclusive_group()
     deps.add_argument('--depends-on', action='append')
     deps.add_argument('--clear-deps', action='store_true')
-    update = commands.add_parser('update', help='修改元数据或状态')
+    update = sub('update', help='修改元数据或状态')
     update.add_argument('name')
     update.add_argument('--title')
     update.add_argument('--description', '-d')
     update.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'])
     update.add_argument('--status', choices=['planning', 'in_progress', 'completed'])
     update.add_argument('--verified', action='store_true', help='仅在完成实际验收后提供')
-    archive = commands.add_parser('archive', help='按月归档任务')
+    archive = sub('archive', help='按月归档任务')
     archive.add_argument('name')
     archive.add_argument('--resolution', choices=['cancelled', 'superseded'])
     archive.add_argument('--reason')
-    commands.add_parser('restore', help='恢复已归档任务到规划阶段').add_argument('name')
+    sub('restore', help='恢复已归档任务到规划阶段').add_argument('name')
     return cli
 
 
@@ -77,8 +81,9 @@ def execute(args: argparse.Namespace):
                   write=write or args.action == 'commit')
     if args.action == 'config':
         return cfg.as_dict()
-    for warning in cfg.warnings:
-        print(f'FernFlow: {warning}', file=sys.stderr)
+    if args.action != 'context':
+        for warning in cfg.warnings:
+            print(f'FernFlow: {warning}', file=sys.stderr)
     if args.action == 'commit':
         from commits import commit
         return commit(cfg, args)
@@ -94,9 +99,9 @@ def execute(args: argparse.Namespace):
         return rows
     if args.action == 'validate':
         return db.verify(args.name)
-    cfg.warnings.extend(db.errors.values())
     from context import build_context
-    return build_context(cfg, db, db.select(args.name), phase=args.phase, level=args.level)
+    return build_context(cfg, db, db.select(args.name), phase=args.phase, level=args.level,
+                         extra_warnings=list(db.errors.values()))
 
 
 def main() -> int:

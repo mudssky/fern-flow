@@ -6,6 +6,7 @@ from pathlib import Path
 
 from catalog import Catalog
 from config import Config
+from storage import is_link, step_fence
 
 
 _PHASE = {'planning': 'brainstorm', 'in_progress': 'implement', 'completed': 'finish'}
@@ -34,13 +35,8 @@ def _sections(text: str, topic: str):
     start, rank, fence = 0, 0, ''
     for i, line in enumerate(lines):
         stripped = line.strip()
-        if fence:
-            if stripped.startswith(fence) and not stripped.strip(fence[0]):
-                fence = ''
-            continue
-        opening = re.match(r'`{3,}|~{3,}', stripped)
-        if opening:
-            fence = opening[0]
+        fence, fenced = step_fence(stripped, fence)
+        if fenced:
             continue
         match = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+)', line)
         if not match:
@@ -81,6 +77,10 @@ def _excerpt(text: str, path: Path, topic: str, warnings: list[str], remaining: 
         selected = sections
     # 先为验收、共享约束等保留空间，再按原始顺序展示，重复标题也不丢失。
     budget = min(remaining, 3000 if current else 900)
+    if current and selected:
+        full_text = text.strip()
+        if len(full_text) <= budget:
+            return full_text
     parts = []
     truncated = []
     for _, line, body in sorted(selected, key=lambda s: -s[0]):
@@ -107,7 +107,7 @@ def _kind(path: Path, warnings: list[str]) -> int:
     except OSError as exc:
         warnings.append(f'无法访问 {path}：{exc}')
         return 0
-    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+    if is_link(info):
         warnings.append(f'跳过链接：{path}')
         return 0
     return info.st_mode
@@ -144,14 +144,15 @@ def _references(folder: Path, warnings: list[str], *, indexes: bool, limit: int 
     return result
 
 
-def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, level: str) -> dict:
+def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, level: str,
+                  extra_warnings: list[str] | None = None) -> dict:
     """按完整目录名、阶段及级别返回只读上下文；未指定阶段时使用任务状态。"""
     task = db.summary(name)
     if phase is None:
         phase = _PHASE[task['status']]
     if phase not in _PHASE.values() or level not in ('brief', 'standard', 'full'):
         raise ValueError('无效的上下文阶段或级别')
-    warnings = list(cfg.warnings)
+    warnings = [*cfg.warnings, *(extra_warnings or ())]
     references = []
     folder = db.paths[name]
     # 按字符而非模型 token 计量。三份当前文档最多占 9000，剩余留给关联项。

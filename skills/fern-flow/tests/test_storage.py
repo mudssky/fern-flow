@@ -110,3 +110,23 @@ class StorageTests(unittest.TestCase):
         for folder, task in original.items():
             self.assertEqual(storage.read_task(folder), task)
             self.assertEqual(list(folder.iterdir()), [folder / 'task.json'])
+
+    def test_shared_link_json_and_fence_helpers(self):
+        class FakeStat:
+            def __init__(self, st_mode, st_reparse_tag=0):
+                self.st_mode = st_mode
+                self.st_reparse_tag = st_reparse_tag
+
+        self.assertFalse(storage.is_link(FakeStat(0o100644, 0)))
+        self.assertTrue(storage.is_link(FakeStat(0o040755, 0xA0000003)))
+        self.assertTrue(storage.is_link(FakeStat(0o120777, 0)))
+        self.assertEqual(storage.load_strict_json('{"a": 1}'), {'a': 1})
+        for bad in ('{"a": 1, "a": 2}', '{"x": NaN}', '{"x": Infinity}'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                storage.load_strict_json(bad)
+        fence = ''
+        for line, expected in (
+            ('normal', False), ('```md', True), ('## fake', True), ('```', True), ('real', False)
+        ):
+            fence, fenced = storage.step_fence(line, fence)
+            self.assertEqual(fenced, expected)

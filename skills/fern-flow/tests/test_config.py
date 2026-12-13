@@ -195,3 +195,27 @@ class ConfigTests(unittest.TestCase):
         self.put(self.project / '.fernflow.json', {'archive': {'updateSpec': 'ask'}})
         with self.assertRaisesRegex(ValueError, 'archive'):
             config.resolve(self.project)
+
+    def test_local_config_supports_fernflow_dir_and_warns_on_duplicate(self):
+        shared = self.project / '.fernflow/config.json'
+        local_new = self.project / '.fernflow/config.local.json'
+        local_old = self.project / '.agents/fernflow.local.json'
+        self.put(shared, {'language': 'en-US', 'collaborative': {'commit': True}})
+        self.put(local_new, {'language': 'zh-CN', 'collaborative': {'commit': False}})
+        cfg = config.resolve(self.project)
+        self.assertEqual(cfg.language, 'zh-CN')
+        self.assertFalse(cfg.commits['collaborative'])
+        self.assertEqual(cfg.sources['language'], str(local_new))
+        self.assertEqual(cfg.sources['collaborative.commit'], str(local_new))
+        self.assertEqual(cfg.warnings, [])
+        # 同时存在两份本机配置时，只读首个并告警，不混合。
+        self.put(local_old, {'language': 'ja-JP'})
+        dup = config.resolve(self.project)
+        self.assertEqual(dup.language, 'ja-JP')
+        self.assertTrue(dup.commits['collaborative'])
+        self.assertEqual(dup.sources['language'], str(local_old))
+        self.assertTrue(any('重复本机配置' in w for w in dup.warnings))
+        # 配置文件中的重复 JSON 键须严格拒绝。
+        local_old.write_text('{"language": "zh-CN", "language": "en-US"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, '重复'):
+            config.resolve(self.project)

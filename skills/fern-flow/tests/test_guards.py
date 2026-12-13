@@ -48,7 +48,9 @@ class TestGuards(Project):
             self.invoke('update', name, '--status', 'in_progress', ok=False)
         (folder / 'check.jsonl').write_text(rows, encoding='utf-8')
         (self.base / '.version').write_text('999', encoding='utf-8')
-        self.invoke('update', name, '--status', 'in_progress', ok=False)
+        error = self.invoke('update', name, '--status', 'in_progress', ok=False)
+        self.assertIn('999', error)
+        self.assertIn('0.6.17', error)
         self.assertEqual((folder / 'task.json').read_bytes(), before)
 
     def test_nested_trellis_requires_explicit_project(self):

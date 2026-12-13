@@ -1,15 +1,15 @@
 """FernFlow 配置发现；所有入口只读，不创建项目或数据目录。"""
 
-import json
 import os
-import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from storage import is_link, load_strict_json
 
 
 _SHARED = (".agents/fernflow.json", ".agents/fernflow/config.json",
            ".fernflow.json", ".fernflow/config.json")
-_LOCAL = ".agents/fernflow.local.json"
+_LOCAL = (".agents/fernflow.local.json", ".fernflow/config.local.json")
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _SPEC_DEFAULTS = {"collaborative": "ask", "autonomous": "auto"}
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
@@ -64,7 +64,7 @@ def _discover(cwd: Path) -> Path:
             git_root = directory
         # 子仓的 Git 边界不一定是父仓统一管理任务的边界。
         if ((directory / ".fernflow").exists() or _has_trellis(directory)
-                or any((directory / key).exists() for key in (_LOCAL, *_SHARED))):
+                or any((directory / key).exists() for key in (*_LOCAL, *_SHARED))):
             if found is not None:
                 raise ValueError(f"发现多个项目 {found}、{directory}，请用 --project 指定")
             found = directory
@@ -86,7 +86,7 @@ def _inside(project: Path, value: str, *, write: bool = False) -> Path:
                 info = part.lstat()
             except FileNotFoundError:
                 break
-            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            if is_link(info):
                 raise ValueError(f'拒绝通过目录链接写入：{part}')
     try:
         target = (project / path).resolve()
@@ -99,8 +99,8 @@ def _inside(project: Path, value: str, *, write: bool = False) -> Path:
 
 def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except ValueError as exc:
+        data = load_strict_json(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"无法解析配置 {path}：{exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("paths", {}), dict):
         raise ValueError(f"配置及 paths 必须是 JSON 对象：{path}")
@@ -164,13 +164,15 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     shared = [k for k in _SHARED if (project / k).exists() or (project / k).is_symlink()]
     if len(shared) > 1:
         warnings.append(f"使用 {shared[0]}，忽略重复配置：{', '.join(shared[1:])}")
+    local = [k for k in _LOCAL if (project / k).exists() or (project / k).is_symlink()]
+    if len(local) > 1:
+        warnings.append(f"使用 {local[0]}，忽略重复本机配置：{', '.join(local[1:])}")
     user = _user_config()
     if user.exists() or user.is_symlink():
         apply(_read(user, warnings), str(user))
-    for key in (*shared[:1], _LOCAL):
-        if (project / key).exists() or (project / key).is_symlink():
-            path = _inside(project, key)
-            apply(_read(path, warnings), str(path))
+    for key in (*shared[:1], *local[:1]):
+        path = _inside(project, key)
+        apply(_read(path, warnings), str(path))
     for key, arg in (("root", root), ("trellis", trellis)):
         env = f"FERNFLOW_{key.upper()}"
         if env in os.environ:

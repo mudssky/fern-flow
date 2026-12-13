@@ -10,7 +10,7 @@
 
 1. 单次 `--root`（数据目录）、`--trellis`（接入策略）。
 2. `FERNFLOW_ROOT`、`FERNFLOW_TRELLIS`。
-3. `.agents/fernflow.local.json`（仅本机，确认已忽略再保存）。
+3. 本机配置按以下顺序只读取第一个已存在的文件（确认已忽略再保存，推荐 `.fernflow/config.local.json`）：`.agents/fernflow.local.json`、`.fernflow/config.local.json`。重复本机配置不混合并警告。
 4. 共享配置按以下顺序只读取第一个已存在的文件：`.agents/fernflow.json`、`.agents/fernflow/config.json`、`.fernflow.json`、`.fernflow/config.json`。重复配置不混合。
 5. 用户级 `$XDG_CONFIG_HOME/fernflow/config.json`，默认 `$HOME/.config/fernflow/config.json`；Windows `%APPDATA%/fernflow/config.json`。
 6. 项目探测与内置默认。
@@ -30,7 +30,9 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 {"version": 1, "trellis": "spec-only", "language": "zh-CN"}
 ```
 
-可选 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问；不为同一任务建两份。只兼容数据，不代替原生开工、分支、上下文和活跃会话检查。选用 FernFlow 后只走这一套流程。若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突，停止相应写入。不改会话指针、不另开任务库绕过。
+- **显式路径覆盖**：可用 `{"root":".trellis"}` 明确共用已有数据，或用 `{"paths":{"spec":"docs/rules"}}` 引用独立工程文档。切换前核实旧任务和生效路径，冲突先询问，不为同一任务建两份。
+- **单流程边界**：只兼容 Trellis 数据，不代替原生开工、分支、上下文和活跃会话检查；选用 FernFlow 后只走这一套流程。
+- **冲突即停**：若项目强制其他流程、版本不兼容或任务仍被会话占用，说明具体冲突并停止相应写入；绝不改会话指针，也不另开任务库绕过。
 
 ## 收尾策略
 
@@ -45,7 +47,7 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 ```
 
 - `commit` 必须是布尔值，独立控制协作工作、全自主工作及归档记录的[本地提交](commits.md)。关闭提交不跳过规范复核。
-- `updateSpec` 只控制有候选时的[写入策略](update-spec.md)：`ask` 先确认，`auto` 在授权范围内自动更新。只对协作、全自主两种模式有效，归档不接受此字段。只想让全自主也先确认，可仅设置 `{"autonomous":{"updateSpec":"ask"}}`。
+- `updateSpec` 仅支持 `ask` / `auto`，用于控制有候选时的[写入策略](update-spec.md)；只对 `collaborative`、`autonomous` 有效，`archive` 不接受此字段。例：让全自主也先确认只需设置 `{"autonomous":{"updateSpec":"ask"}}`。
 - 组内未知字段或非法值报错。本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `autonomous.updateSpec` 等标明来源。配置不能切换模式或扩大授权，本次明确要求优先。
 
 ## 一次配置

@@ -1,6 +1,7 @@
 """只处理显式选定的本地提交；任务状态和目录移动由独立命令管理。"""
 
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from archive import check_complete
 from catalog import Catalog
 from config import Config
 from relations import delivered, ready
+from storage import is_link
 from trellis_guard import guard
 
 
@@ -26,14 +28,34 @@ def _file(root: Path, path: Path) -> str:
             or any(part.casefold() == '.git' for part in path.parts)):
         raise ValueError(f'需要仓内相对文件路径：{path}')
     target = root / path
-    if target.is_symlink() or (target.exists() and not target.is_file()):
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and (is_link(info) or not stat.S_ISREG(info.st_mode)):
         raise ValueError(f'拒绝目录、链接或特殊文件：{path}')
     for parent in path.parents:
-        if (root / parent).is_symlink():
+        if not parent.parts:
+            continue
+        parent_path = root / parent
+        try:
+            parent_info = parent_path.lstat()
+        except FileNotFoundError:
+            parent_info = None
+        if parent_info is not None and is_link(parent_info):
             raise ValueError(f'拒绝目录链接：{path}')
-        if parent.parts and (root / parent / '.git').exists():
+        if (parent_path / '.git').exists():
             raise ValueError(f'请在子仓单独处理：{path}')
     return path.as_posix()
+
+
+def _closed_without_delivery(record: dict) -> bool:
+    """判断归档任务是否为合法的取消或替代结局。"""
+    meta = record.get('meta', {}).get('fernflow', {})
+    reason = meta.get('reason')
+    return (record.get('status') == 'completed'
+            and meta.get('resolution') in ('cancelled', 'superseded')
+            and isinstance(reason, str) and bool(reason.strip()))
 
 
 def _scope(cfg: Config, args) -> list[str]:
@@ -47,10 +69,18 @@ def _scope(cfg: Config, args) -> list[str]:
             name = db.select(query, history=True)
             if name != query:
                 raise ValueError(f'请使用完整的归档目录名：{name}')
-            check_complete(db.paths[name])
+            record = db.records[name]
             old = cfg.tasks / name
-            if old.exists() or old.is_symlink() or not delivered(db.records[name]):
-                raise ValueError(f'不是唯一的正常归档：{name}')
+            try:
+                old.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError(f'任务目录仍在活跃区，不是唯一归档：{name}')
+            if delivered(record):
+                check_complete(db.paths[name])
+            elif not _closed_without_delivery(record):
+                raise ValueError(f'不是合法的正常交付或取消/替代归档：{name}')
             # 旧目录可能从未入库；仅按 Git 实际差异提交，不能盲加不存在的路径。
             paths.extend(p.relative_to(cfg.project).as_posix() for p in (old, db.paths[name]))
         return paths

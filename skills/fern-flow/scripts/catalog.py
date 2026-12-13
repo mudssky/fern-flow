@@ -1,10 +1,22 @@
 """任务索引：只读元数据，按引用载入已归档任务，不解析业务正文。"""
 
-import re
+import stat
 from pathlib import Path
 
 from relations import delivered, deps, validate
-from storage import check_name, read_task
+from storage import ARCHIVE_MONTH_RE, TASK_DIR_RE, check_name, is_link, read_task
+
+
+def _slug(name: str) -> str | None:
+    match = TASK_DIR_RE.fullmatch(name)
+    return match[1] if match else None
+
+
+def _lstat_opt(path: Path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
 
 
 class Catalog:
@@ -23,12 +35,14 @@ class Catalog:
             self._read(name)
 
         archive = tasks / 'archive'
-        if archive.is_symlink():
-            raise ValueError(f'拒绝归档目录链接：{archive}')
-        if archive.exists():
-            for month in sorted(archive.iterdir()):
-                if re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month.name):
-                    self._scan(month, self.history)
+        archive_info = _lstat_opt(archive)
+        if archive_info is not None:
+            if is_link(archive_info):
+                raise ValueError(f'拒绝归档目录链接：{archive}')
+            if stat.S_ISDIR(archive_info.st_mode):
+                for month in sorted(archive.iterdir()):
+                    if ARCHIVE_MONTH_RE.fullmatch(month.name):
+                        self._scan(month, self.history)
         # 归档任务仍可能是活跃任务的前置项或已完成子项。只载入可达元数据。
         pending = list(self.records.values())
         while pending:
@@ -48,19 +62,24 @@ class Catalog:
             self.errors[key] = str(exc)
 
     def _scan(self, directory: Path, index: dict[str, Path]):
-        if directory.is_symlink():
+        dir_info = _lstat_opt(directory)
+        if dir_info is None:
+            return
+        if is_link(dir_info):
             raise ValueError(f'拒绝目录链接：{directory}')
-        if not directory.exists():
+        if not stat.S_ISDIR(dir_info.st_mode):
             return
         for path in sorted(directory.iterdir()):
             if path.name.startswith('.') or path.name == 'archive':
                 continue
-            if path.is_symlink():
-                raise ValueError(f'拒绝任务链接：{path}')
-            if not path.is_dir():
+            info = _lstat_opt(path)
+            if info is None:
                 continue
-            entry = path / 'task.json'
-            if not (entry.exists() or entry.is_symlink()):
+            if is_link(info):
+                raise ValueError(f'拒绝任务链接：{path}')
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            if _lstat_opt(path / 'task.json') is None:
                 continue
             key = check_name(path.name)
             if key in index or key in self.paths:
@@ -83,7 +102,7 @@ class Catalog:
         pool = set(self.paths) - self.archived
         if history or either:
             pool = pool | self.history.keys() if either else self.history.keys()
-        found = [query] if query in pool else sorted(k for k in pool if k[6:] == query)
+        found = [query] if query in pool else sorted(k for k in pool if _slug(k) == query)
         if not found:
             raise ValueError(f'找不到任务：{query}')
         if len(found) != 1:
