@@ -4,14 +4,14 @@
 
 运行 `task config current`，读 `project`、`root`、`tasks`、`spec`、`sources`、`warnings`。从调用目录向上找共享或本地配置及数据目录，在用户主目录前停止。子仓可以使用父仓的统一任务库。多处命中须用 `task --project /项目根 config current` 消歧；没有标志则用最近 Git 根或当前目录。显式参数放在动作之前，确认后每次调用沿用同一目标。
 
-无必填项。首次建项才创建任务目录，默认 `.fernflow/tasks/`；长期规范默认 `.fernflow/spec/`，无需初始化。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。不要自动迁移项目资料。
+无需初始化，也不必创建配置文件。新建项目共享配置时，推荐放在 `.fernflow/config.json`，与任务目录 `.fernflow/tasks/` 和规范目录 `.fernflow/spec/` 放在一起。首次建项才创建任务目录。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。不要自动迁移项目资料。
 
 ## 字段来源（从高到低）
 
 1. 单次 `--root`（数据目录）、`--trellis`（接入策略）。
 2. `FERNFLOW_ROOT`、`FERNFLOW_TRELLIS`。
 3. `.agents/fernflow.local.json`（仅本机，确认已忽略再保存）。
-4. 共享配置只取首个：`.agents/fernflow.json`、`.agents/fernflow/config.json`、`.fernflow.json`、`.fernflow/config.json`。重复配置不混合。
+4. 共享配置按以下顺序只读取第一个已存在的文件：`.agents/fernflow.json`、`.agents/fernflow/config.json`、`.fernflow.json`、`.fernflow/config.json`。重复配置不混合。
 5. 用户级 `$XDG_CONFIG_HOME/fernflow/config.json`，默认 `$HOME/.config/fernflow/config.json`；Windows `%APPDATA%/fernflow/config.json`。
 6. 项目探测与内置默认。
 
@@ -50,4 +50,4 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 
 ## 一次配置
 
-用户要求配置时，先展示解析来源，确认存储策略、语言、规范路径及收尾偏好。个人偏好写用户层；团队差异优先写 `.agents/fernflow.json`，已有配置原位维护。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。
+用户要求配置时，先展示解析来源，确认存储策略、语言、规范路径及收尾偏好。个人偏好写用户层。项目已有共享配置时，原位维护当前生效的文件，不另建或迁移；没有共享配置且确需覆盖默认值时，才新建 `.fernflow/config.json`。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。
