@@ -7,8 +7,9 @@ from pathlib import Path
 from storage import is_link, load_strict_json
 
 
-_SHARED = (".agents/fernflow.json", ".agents/fernflow/config.json",
-           ".fernflow.json", ".fernflow/config.json")
+SHARED_CONFIGS = (".agents/fernflow.json", ".agents/fernflow/config.json",
+                  ".fernflow.json", ".fernflow/config.json")
+_SHARED = SHARED_CONFIGS
 _LOCAL = (".agents/fernflow.local.json", ".fernflow/config.local.json")
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _SPEC_DEFAULTS = {"collaborative": "ask", "autonomous": "auto"}

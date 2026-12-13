@@ -4,7 +4,7 @@
 
 运行 `task config current`，读 `project`、`root`、`tasks`、`spec`、`sources`、`warnings`。从调用目录向上找共享或本地配置及数据目录，在用户主目录前停止。子仓可以使用父仓的统一任务库。多处命中须用 `task --project /项目根 config current` 消歧；没有标志则用最近 Git 根或当前目录。显式参数放在动作之前，确认后每次调用沿用同一目标。
 
-无需初始化，也不必创建配置文件。新建项目共享配置时，推荐放在 `.fernflow/config.json`，与任务目录 `.fernflow/tasks/` 和规范目录 `.fernflow/spec/` 放在一起。首次建项才创建任务目录。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。不要自动迁移项目资料。
+无需初始化，也不必创建配置文件。新建项目共享配置时，推荐放在 `.fernflow/config.json`，与任务目录 `.fernflow/tasks/` 和规范目录 `.fernflow/spec/` 放在一起。首次建项才创建任务目录。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。普通配置不自动迁移项目资料；用户明确要求停用 Trellis hook 并切到 FernFlow 时，按[迁移指南](migrate-trellis.md)执行。
 
 ## 字段来源（从高到低）
 

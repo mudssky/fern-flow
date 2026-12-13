@@ -71,6 +71,21 @@ def parser() -> argparse.ArgumentParser:
     archive.add_argument('--resolution', choices=['cancelled', 'superseded'])
     archive.add_argument('--reason')
     sub('restore', help='恢复已归档任务到规划阶段').add_argument('name')
+    migrate = sub('migrate', help='从 Trellis 迁移到 FernFlow 或从备份恢复')
+    migrate_cmds = migrate.add_subparsers(dest='migrate_action', required=True)
+    mig_trellis = migrate_cmds.add_parser('trellis', allow_abbrev=False,
+                                          help='预览或执行从 Trellis 迁移（默认归档备份）')
+    mig_trellis.add_argument('--mode', choices=['archive', 'clean'], default='archive',
+                             help='archive 归档到 .trellis/.fernflow-migrated/（默认），clean 精简删除')
+    mig_trellis.add_argument('--trellis', dest='trellis_policy', choices=['reuse', 'spec-only'], default='reuse',
+                             help='迁移后写入的 Trellis 接入策略，默认 reuse 原地复用')
+    mig_trellis.add_argument('--include-modified', action='store_true',
+                             help='一并迁出已手工修改的受管脚本或说明（仍受混合配置与保守配置保护）')
+    mig_trellis.add_argument('--apply', action='store_true', help='执行迁移落盘（省略时仅预览）')
+    mig_restore = migrate_cmds.add_parser('restore', allow_abbrev=False,
+                                          help='预览或从归档备份恢复原 Trellis 配置')
+    mig_restore.add_argument('--backup', help='备份目录名（仅有一个备份时可省略）')
+    mig_restore.add_argument('--apply', action='store_true', help='执行恢复落盘（省略时仅预览）')
     return cli
 
 
@@ -81,6 +96,11 @@ def execute(args: argparse.Namespace):
                   write=write or args.action == 'commit')
     if args.action == 'config':
         return cfg.as_dict()
+    if args.action == 'migrate':
+        from migrate import migrate_trellis, restore_trellis
+        if args.migrate_action == 'trellis':
+            return migrate_trellis(cfg, args)
+        return restore_trellis(cfg, args)
     if args.action != 'context':
         for warning in cfg.warnings:
             print(f'FernFlow: {warning}', file=sys.stderr)

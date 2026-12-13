@@ -168,7 +168,8 @@ def read_task(folder: Path) -> dict:
     return _decode(path.read_bytes(), path)
 
 
-def _replace(path: Path, content: bytes, mode: int | None) -> None:
+def atomic_replace(path: Path, content: bytes, mode: int | None = None) -> None:
+    """在同一目录通过临时文件原子替换目标文件，失败时清理临时文件。"""
     temp = tempfile.NamedTemporaryFile(dir=path.parent, prefix='.task-', delete=False)
     try:
         with temp:
@@ -179,6 +180,9 @@ def _replace(path: Path, content: bytes, mode: int | None) -> None:
     except Exception:
         Path(temp.name).unlink(missing_ok=True)
         raise
+
+
+_replace = atomic_replace
 
 
 def save_tasks(changes: dict[Path, dict]) -> None:
