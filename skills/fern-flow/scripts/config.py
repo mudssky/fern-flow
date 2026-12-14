@@ -7,10 +7,11 @@ from pathlib import Path
 from storage import is_link, load_strict_json
 
 
+TRELLIS_CONFIG = ".trellis/fernflow.json"
 SHARED_CONFIGS = (".agents/fernflow.json", ".agents/fernflow/config.json",
-                  ".fernflow.json", ".fernflow/config.json")
+                  ".fernflow.json", TRELLIS_CONFIG, ".fernflow/config.json")
 _SHARED = SHARED_CONFIGS
-_LOCAL = (".agents/fernflow.local.json", ".fernflow/config.local.json")
+_LOCAL = (".agents/fernflow.local.json", ".trellis/fernflow.local.json", ".fernflow/config.local.json")
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _SPEC_DEFAULTS = {"collaborative": "ask", "autonomous": "auto"}
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
@@ -51,7 +52,8 @@ def _user_config() -> Path:
 
 def _has_trellis(project: Path) -> bool:
     base = project / ".trellis"
-    return (base / "tasks").is_dir() or (base / "spec").is_dir() or (base / ".version").is_file()
+    return ((base / "tasks").is_dir() or (base / "spec").is_dir()
+            or (base / ".version").is_file() or (project / TRELLIS_CONFIG).is_file())
 
 
 def _discover(cwd: Path) -> Path:

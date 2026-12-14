@@ -137,6 +137,7 @@ class TestMigrate(Project):
         self.assertEqual(preview['status'], 'preview')
         self.assertEqual(preview['mode'], 'archive')
         self.assertEqual(preview['source'], 'template-hashes')
+        self.assertEqual(preview['config'], {'path': '.trellis/fernflow.json', 'action': 'create'})
         self.assertEqual(preview['blockers'], [])
         self.assertIn('.trellis/tasks', preview['preserved'])
         self.assertIn('.trellis/spec', preview['preserved'])
@@ -179,7 +180,8 @@ class TestMigrate(Project):
         self.assertIn('## Git Rules', agents_md)
 
         # FernFlow 共享配置已写入，且后续命令无缝工作。
-        ff_cfg = json.loads((self.repo / '.fernflow/config.json').read_text(encoding='utf-8'))
+        self.assertFalse((self.repo / '.fernflow').exists())
+        ff_cfg = json.loads((self.repo / '.trellis/fernflow.json').read_text(encoding='utf-8'))
         self.assertEqual(ff_cfg, {'version': 1, 'trellis': 'reuse'})
         current = self.invoke('config', 'current')
         self.assertEqual(current['warnings'], [])
@@ -194,12 +196,22 @@ class TestMigrate(Project):
         r_preview = self.invoke('migrate', 'restore')
         self.assertEqual(r_preview['status'], 'preview')
         self.assertEqual(r_preview['conflicts'], [])
+        self.assertEqual(r_preview['remove_config'], '.trellis/fernflow.json')
         restored = self.invoke('migrate', 'restore', '--apply')
         self.assertEqual(restored['status'], 'restored')
+        self.assertFalse((self.repo / '.trellis/fernflow.json').exists())
         self.assertFalse((self.repo / '.fernflow').exists())
         self.assertFalse((self.repo / '.trellis/.fernflow-migrated').exists())
         for rel, raw in snapshots.items():
             self.assertEqual((self.repo / rel).read_bytes(), raw, rel)
+
+    def test_spec_only_keeps_separate_task_config(self):
+        self.seed_trellis_project()
+        result = self.invoke('migrate', 'trellis', '--trellis', 'spec-only', '--apply')
+        self.assertEqual(result['config']['path'], '.fernflow/config.json')
+        current = self.invoke('config', 'current')
+        self.assertEqual(Path(current['root']), self.repo / '.fernflow')
+        self.assertEqual(Path(current['spec']), self.repo / '.trellis/spec')
 
     def test_clean_mode_preserves_data_and_non_trellis_assets_without_backup(self):
         self.seed_trellis_project()

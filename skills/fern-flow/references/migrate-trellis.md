@@ -14,7 +14,7 @@
    - 遇到 `blockers`（活跃 Trellis 会话占用、损坏的混合配置、未配对的 `<!-- TRELLIS:START/END -->` 标记或符号链接）先解决阻塞项，绝不强行绕过。
    - 被用户手工改过的受管文件会列在 `manual` 中默认跳过；逐项确认需要一并迁出时才加 `--include-modified`。
 2. **获准后落盘**：确认方式（`archive` 或 `clean`）与策略（默认原地复用 `--trellis reuse`，或 `--trellis spec-only`）后执行 `task migrate trellis --apply`（精简清理加 `--mode clean`）。
-   - 自动原位更新已有共享配置或新建 `.fernflow/config.json`，写入 `trellis` 策略，保留无关字段。
+   - 已有共享配置原位更新，保留无关字段。首次写入时，`reuse` 使用 `.trellis/fernflow.json`，`spec-only` 使用 `.fernflow/config.json`。
 3. **核验迁移结果**：重跑 `task config current` 与 `task list --tree`，确认原有任务与规范可读且无意外告警；提示用户检查 `git status` 并决定是否提交。
 
 ## 恢复原 Trellis

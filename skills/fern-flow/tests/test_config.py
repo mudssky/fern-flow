@@ -107,6 +107,21 @@ class ConfigTests(unittest.TestCase):
             config.resolve(self.project, write=True)
         self.assertEqual(config.resolve(self.project, root='.trellis', write=True).root, old)
 
+    def test_trellis_config_before_first_task_and_local_override(self):
+        root = self.project / '.trellis'
+        shared = root / 'fernflow.json'
+        local = root / 'fernflow.local.json'
+        self.put(shared, {'trellis': 'reuse', 'language': 'en-US'})
+        self.put(local, {'language': 'zh-CN'})
+        child = self.project / 'child'
+        (child / '.git').mkdir(parents=True)
+        cfg = config.resolve(child, write=True)
+        self.assertEqual((cfg.tasks, cfg.spec), (root / 'tasks', root / 'spec'))
+        self.assertEqual(cfg.sources['trellis'], str(shared))
+        self.assertEqual(cfg.sources['language'], str(local))
+        self.assertEqual(cfg.language, 'zh-CN')
+        self.assertFalse((self.project / '.fernflow').exists())
+
     def test_global_preference_cannot_choose_between_two_task_sources(self):
         for name in ('.trellis', '.fernflow'):
             (self.project / name / 'tasks').mkdir(parents=True)

@@ -7,7 +7,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
-from config import SHARED_CONFIGS
+from config import SHARED_CONFIGS, TRELLIS_CONFIG
 from storage import load_strict_json
 
 HOOK_JSON_FILES = ('.claude/settings.json', '.codex/hooks.json',
@@ -145,7 +145,7 @@ def patch_managed_markdown(rel: str, raw: bytes) -> tuple[str, bytes | None, str
 
 def plan_fernflow_config(project: Path, trellis_policy: str, blockers: list[str],
                          safe_rel, lstat_safe) -> dict:
-    """规划迁移后的 FernFlow 共享配置写入（原位更新或新建 .fernflow/config.json）。"""
+    """原位更新已有共享配置，新配置随任务库放置。"""
     existing = [k for k in SHARED_CONFIGS if lstat_safe(project / k) is not None]
     if existing:
         rel = existing[0]
@@ -165,7 +165,7 @@ def plan_fernflow_config(project: Path, trellis_policy: str, blockers: list[str]
         updated['trellis'] = trellis_policy
         content = (json.dumps(updated, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         return {'path': rel, 'action': 'update', 'content': content}
-    rel = '.fernflow/config.json'
+    rel = TRELLIS_CONFIG if trellis_policy == 'reuse' else '.fernflow/config.json'
     safe_rel(project, rel)
     content = (json.dumps({'version': 1, 'trellis': trellis_policy}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     return {'path': rel, 'action': 'create', 'content': content}
