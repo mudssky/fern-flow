@@ -24,3 +24,5 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 - 规范候选或初始化 → [Update Spec](references/update-spec.md)。按授权与 `updateSpec` 写入；初始化需明示。
 
 拆分或集成见[任务关系](references/hierarchy.md)，策略见[配置](references/configuration.md)，提交见[提交规则](references/commits.md)，从 Trellis 迁移见[迁移指南](references/migrate-trellis.md)。缺失按来源补读，只报实际结果。
+
+[MIT License](references/license.md)

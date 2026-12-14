@@ -1,0 +1,158 @@
+"""在临时目录用内存 npm 包验证副本完整性和异常恢复。"""
+
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tarfile
+from pathlib import Path
+from unittest.mock import patch
+
+from support import Project, SKILL
+
+sys.path.insert(0, str(SKILL / 'scripts'))
+try:
+    import distribution as dist
+finally:
+    sys.path.pop(0)
+
+
+def _package(version, **extra):
+    files = {'SKILL.md': b'# FernFlow', 'scripts/task.py': version.encode(), **extra}
+    meta = {'name': 'fern-flow', 'version': version,
+            'fernFlowFiles': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+    return files, json.dumps(meta).encode()
+
+
+def _tar(version, *, link=False, corrupt=False, **extra):
+    files, meta = _package(version, **extra)
+    if corrupt:
+        files['scripts/task.py'] = b'changed'
+    output = io.BytesIO()
+    with tarfile.open(mode='w:gz', fileobj=output) as tar:
+        entries = {'package/package.json': meta}
+        entries.update({'package/skills/fern-flow/' + k: v for k, v in files.items()})
+        for path, data in entries.items():
+            info = tarfile.TarInfo(path)
+            info.size = len(data)
+            if link and path.endswith('task.py'):
+                info.type = tarfile.SYMTYPE
+                info.linkname = '../other'
+            tar.addfile(info, io.BytesIO(data))
+    return output.getvalue()
+
+
+class DistributionTests(Project):
+    def setUp(self):
+        super().setUp()
+        self.source = self.home / 'package/skills/fern-flow'
+        self.target = self.repo / '.agents/skills/fern-flow'
+        self.backup = self.target.with_name('.fern-flow.backup')
+        files, meta = _package('1.0.0')
+        for name, data in files.items():
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (self.home / 'package/package.json').write_bytes(meta)
+
+    def install(self, adopt=False):
+        dist.install(self.target, self.source, '1.0.0', adopt=adopt)
+
+    def test_install_repeat_update_and_downgrade(self):
+        self.install()
+        timestamp = self.target.stat().st_mtime_ns
+        self.install()
+        self.assertEqual(timestamp, self.target.stat().st_mtime_ns)
+        file = self.target / 'assets/templates/prd.md'
+        dist.replace_from_tarball(self.target, _tar('1.1.0', **{'assets/templates/prd.md': b'new'}), '1.1.0')
+        self.assertEqual(file.read_bytes(), b'new')
+        with self.assertRaisesRegex(ValueError, 'update'):
+            self.install()
+        self.assertEqual(dist.inspect_install(self.target), '1.1.0')
+        dist.replace_from_tarball(self.target, _tar('1.0.0'), '1.0.0')
+        self.assertFalse(file.exists())
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_adoption_requires_opt_in_and_exact_match(self):
+        shutil.copytree(self.source, self.target)
+        with self.assertRaises(ValueError):
+            self.install()
+        user_file = self.target / 'scripts/custom.py'
+        user_file.write_bytes(b'user')
+        with self.assertRaises(ValueError):
+            self.install(adopt=True)
+        self.assertEqual(user_file.read_bytes(), b'user')
+        user_file.unlink()
+        self.install(adopt=True)
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+
+    def test_reject_modified_source_and_installed_files(self):
+        script = self.source / 'scripts/task.py'
+        script.write_bytes(b'changes')
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertFalse(self.target.exists())
+        script.write_bytes(b'1.0.0')
+        self.install()
+        local = self.target / 'SKILL.md'
+        local.write_bytes(b'mine')
+        with self.assertRaises(ValueError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(local.read_bytes(), b'mine')
+
+    def test_no_linked_paths_or_global_install(self):
+        with patch.object(Path, 'home', return_value=self.repo), self.assertRaises(ValueError):
+            self.install()
+        other = self.home / 'external'
+        other.mkdir()
+        try:
+            (self.repo / '.agents').symlink_to(other, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f'无法创建测试链接：{exc}')
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(list(other.iterdir()), [])
+        (self.repo / '.agents').unlink()
+        self.install()
+        local = self.target / 'SKILL.md'
+        local.unlink()
+        local.symlink_to(self.source / 'SKILL.md')
+        with self.assertRaises(ValueError):
+            dist.inspect_install(self.target)
+
+    def test_bad_packages_never_replace_old_version(self):
+        for data in (b'invalid', _tar('1.0.0'), _tar('1.1.0', link=True), _tar('1.1.0', corrupt=True),
+                     _tar('1.1.0', **{'scripts/../outside': b'', 'scripts/new': b'malicious'}),
+                     _tar('1.1.0', **{'scripts/..\\escape': b''}),
+                     _tar('1.1.0', **{'scripts/TASK.py': b''}), _tar('1.1.0', **{'other': b''})):
+            self.install()
+            with self.assertRaises(ValueError):
+                dist.replace_from_tarball(self.target, data, '1.1.0')
+            self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+
+    def test_switch_failure_restores_original(self):
+        self.install()
+        rename = Path.rename
+
+        def fail_once(src, dest):
+            if src.name == 'new':
+                raise OSError('denied')
+            return rename(src, dest)
+
+        with patch.object(Path, 'rename', fail_once), self.assertRaisesRegex(OSError, 'denied'):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        self.assertFalse(self.backup.exists())
+
+    def test_recover_interrupted_swap_but_preserve_conflicting_target(self):
+        self.install()
+        self.target.rename(self.backup)
+        self.target.mkdir()
+        with self.assertRaises(ValueError):
+            dist.recover(self.target)
+        self.assertTrue(self.backup.is_dir())
+        self.target.rmdir()
+        dist.recover(self.target)
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')

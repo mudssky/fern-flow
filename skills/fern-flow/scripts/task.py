@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -124,10 +125,10 @@ def execute(args: argparse.Namespace):
                          extra_warnings=list(db.errors.values()))
 
 
-def main() -> int:
+def main(args: argparse.Namespace | None = None) -> int:
     """成功输出 JSON 并返回 0；操作失败返回 1，参数错误返回 2。"""
     try:
-        result = execute(parser().parse_args())
+        result = execute(args or parser().parse_args())
         print(json.dumps(result, ensure_ascii=False, default=str))
         return 0
     except (ValueError, OSError) as exc:
@@ -136,4 +137,9 @@ def main() -> int:
 
 
 if __name__ == '__main__':
+    # 子仓可用 ../ 调父仓脚本，但不能通过链接更新别处的副本。
+    target = Path(os.path.abspath(__file__)).parents[1]
+    if (target / '.fern-flow.json').is_file() and target == Path(__file__).resolve().parents[1]:
+        from updater import run_managed
+        sys.exit(run_managed(target, parser().parse_args(), main))
     sys.exit(main())
