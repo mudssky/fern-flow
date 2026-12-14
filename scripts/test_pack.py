@@ -5,9 +5,11 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pack import HERE, PUBLIC, REGISTRY, SKILL, pack
 
@@ -39,12 +41,19 @@ class TestPack(unittest.TestCase):
             path.chmod(0o644)
             self.files.append({'path': name, 'mode': 0o644, 'sha256': hashlib.sha256(data).hexdigest()})
 
-    def build(self, version='0.1.0'):
+    def build(self, version=None):
         (self.tree / '.skillhub-release.json').write_text(json.dumps(self.manifest))
         return pack(self.tree, version, self.out)
 
     def test_pack_and_install_offline(self):
         archive = self.build()
+        template = json.loads((HERE / 'package.json').read_bytes())
+        self.assertIs(template.pop('private'), True)
+        self.assertEqual(archive.name, f"fern-flow-{template['version']}.tgz")
+        with tarfile.open(archive, 'r:gz') as package:
+            meta = json.load(package.extractfile('package/package.json'))
+        self.assertEqual(meta.pop('fernFlowFiles'), {f['path']: f['sha256'] for f in self.files})
+        self.assertEqual(meta, template)
         project = self.home / '临时 project'
         project.mkdir()
         env = dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.home / 'state'),
@@ -55,13 +64,27 @@ class TestPack(unittest.TestCase):
         cli = self.home / 'node_modules/.bin/fern-flow'
         result = subprocess.run([str(cli), 'install', '--project', str(project)],
                                 cwd=self.home, env=env, check=True, capture_output=True)
-        self.assertEqual(json.loads(result.stdout)['version'], '0.1.0')
+        self.assertEqual(json.loads(result.stdout)['version'], template['version'])
         self.assertFalse((project / 'package.json').exists())
         target = project / '.agents/skills/fern-flow'
         for name in PUBLIC:
             self.assertEqual((target / name).read_bytes(), (self.tree / SKILL / name).read_bytes())
         with self.assertRaises(FileExistsError):
             self.build()
+
+    def test_reject_unsafe_package_template(self):
+        template = json.loads((HERE / 'package.json').read_bytes())
+        for key, value in (
+            ('private', False), ('version', '0.2.0-beta'), ('name', 'other'), ('license', 'other'),
+            ('scripts', {'install': 'unsafe'}), ('dependencies', {}), ('fernFlowFiles', {}),
+            ('bin', {'fern-flow': 'other.mjs'}), ('files', ['*']),
+            ('publishConfig', {'registry': 'https://registry.npmjs.org/', 'access': 'restricted'}),
+        ):
+            with self.subTest(key=key), patch('pack.HERE', self.home):
+                (self.home / 'package.json').write_text(json.dumps({**template, key: value}))
+                with self.assertRaises(ValueError):
+                    self.build('1.0.0')
+        self.assertFalse(self.out.exists())
 
     def test_update_and_rollback_offline(self):
         self.build('0.1.0')

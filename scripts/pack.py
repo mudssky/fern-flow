@@ -89,22 +89,34 @@ def _verify(archive: Path, files: dict[str, bytes]) -> None:
         raise ValueError(f'npm 包缺少文件：{sorted(expected)}')
 
 
-def pack(tree: Path, version: str, output: Path) -> Path:
-    """生成并核验独立的公共 npm tarball，拒绝覆盖已有文件。"""
-    if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', version):
+def _stable_version(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', value):
         raise ValueError('请输入稳定版本号 X.Y.Z')
+    return value
+
+
+def _metadata(version: str | None) -> dict:
+    meta = json.loads(_read(HERE / 'package.json'))
+    if (not isinstance(meta, dict) or meta.get('private') is not True
+            or meta.keys() != {'name', 'version', 'private', 'description', 'license', 'bin', 'files', 'publishConfig'}
+            or meta['name'] != 'fern-flow' or meta['license'] != 'MIT'
+            or not isinstance(meta['description'], str) or not meta['description'].strip()
+            or meta['bin'] != {'fern-flow': BIN} or meta['files'] != [BIN, 'skills/fern-flow']
+            or meta['publishConfig'] != {'registry': 'https://registry.npmjs.org/', 'access': 'public'}):
+        raise ValueError('请核对公共包 package.json 模板的字段、入口和发布范围')
+    del meta['private']
+    _stable_version(meta['version'])
+    if version is not None:
+        meta['version'] = _stable_version(version)
+    return meta
+
+
+def pack(tree: Path, version: str | None, output: Path) -> Path:
+    """生成并核验独立的公共 npm tarball，版本传入 None 时采用模板版本。"""
+    metadata = _metadata(version)
     runtime = _runtime(tree.resolve(strict=True))
-    metadata = {
-        'name': 'fern-flow',
-        'version': version,
-        'description': 'FernFlow 轻量任务驱动开发工作流',
-        'license': 'MIT',
-        'bin': {'fern-flow': BIN},
-        'files': [BIN, 'skills/fern-flow'],
-        'publishConfig': {'registry': 'https://registry.npmjs.org/', 'access': 'public'},
-        'fernFlowFiles': {name: hashlib.sha256(data).hexdigest()
-                          for name, data in sorted(runtime.items())},
-    }
+    metadata['fernFlowFiles'] = {name: hashlib.sha256(data).hexdigest()
+                                 for name, data in sorted(runtime.items())}
     files = {
         **{f'skills/fern-flow/{name}': data for name, data in runtime.items()},
         'package.json': (json.dumps(metadata, ensure_ascii=False, indent=2) + '\n').encode(),
@@ -114,7 +126,7 @@ def pack(tree: Path, version: str, output: Path) -> Path:
     }
     if sum(map(len, files.values())) > 8 * 1024**2:
         raise ValueError('超出安装器的 8 MiB 副本限制')
-    name = f'fern-flow-{version}.tgz'
+    name = f"fern-flow-{metadata['version']}.tgz"
     with tempfile.TemporaryDirectory(prefix='fern-flow-') as stage:
         for rel, data in files.items():
             if SENSITIVE.search(data.decode()):
@@ -136,7 +148,7 @@ def pack(tree: Path, version: str, output: Path) -> Path:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tree', type=Path, help='SkillHub release tree')
-    parser.add_argument('version', help='稳定版本号 X.Y.Z')
+    parser.add_argument('version', nargs='?', help='临时覆盖 package.json 中的稳定版本号 X.Y.Z')
     parser.add_argument('output', type=Path, help='输出目录')
     args = parser.parse_args()
     try:
