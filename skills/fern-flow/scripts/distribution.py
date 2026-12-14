@@ -7,11 +7,11 @@ import hashlib
 import io
 import json
 import re
-import shutil
 import stat
 import tarfile
 import tempfile
 import zlib
+from datetime import datetime
 from pathlib import Path
 
 from storage import check_name, is_link, load_strict_json
@@ -20,6 +20,16 @@ from storage import check_name, is_link, load_strict_json
 _RECORD = '.fern-flow.json'
 _PREFIX = 'package/skills/fern-flow/'
 _MAX_BYTES = 8 * 1024 * 1024
+# 旧版没有安装记录，按历史运行文件清单（路径和内容摘要）整体匹配，不能只认 SKILL.md。
+_LEGACY = {
+    '8c7de4d05949abe07c5d779538b934393691e19278b57c418aa80b6e9531616d',  # 0d8d6137
+    '03d9fbd83545fe2ad3320a940c74a77a9c3049f0e64316a239be2eb6389a32c9',  # dc24d5c1
+    'eb157d3d332b649a82ec2a157e3edd7fd1b50e2661b2fc2252978fa600c7cd9a',  # d4610c78
+    '7e65483dc0acda98a26adad51f88d8353353a2e59a7e8210364f661b75d56f3d',  # 4689d42d
+    'dba777817a951043e2ea79f0112fe4f6c1f7e28f650e1a49c07e77b875f649ce',  # 3d7ddf4a
+    '6d8fd5c5f9feb99057360dcf8ae384bf9791a3fc9c83b5445463c3b76216bcb8',  # 58323a48
+    'd939b37503d2458681aa3a4b0ead703cbec3cedabfde33c85dd06b9b2dd41a74',  # b1a6ad0f
+}
 
 
 def parse_version(value: str) -> tuple[int, ...]:
@@ -98,10 +108,15 @@ def _manifest(raw: bytes, files: dict[str, bytes], version: str | None = None) -
     return {'name': 'fern-flow', 'version': meta['version'], 'fernFlowFiles': hashes}
 
 
-def _installed(root: Path) -> dict:
+def _installed(root: Path, *, allow_legacy: bool = False) -> dict:
     files = _tree(root)
     if _RECORD not in files:
-        raise ValueError('未受管的 FernFlow 副本，须先显式接管')
+        if allow_legacy:
+            hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+            digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+            if digest in _LEGACY:
+                return {'version': 'legacy', 'fernFlowFiles': hashes}
+        raise ValueError('未识别的 FernFlow 副本，请核对本地改动。同版原件可用 install --adopt 接管')
     raw = files.pop(_RECORD)
     meta = _manifest(raw, files)
     if raw != _record_bytes(meta):
@@ -109,23 +124,23 @@ def _installed(root: Path) -> dict:
     return meta
 
 
-def inspect_install(target: Path) -> str:
-    """核验受管副本的全部运行文件并返回已安装版本。"""
+def inspect_install(target: Path, *, allow_legacy: bool = False) -> str:
+    """核验完整副本，手动升级可识别没有版本记录的历史快照。"""
     _target(target)
-    return _installed(target)['version']
+    return _installed(target, allow_legacy=allow_legacy)['version']
 
 
 def recover(target: Path) -> None:
     """切换中断且安装目录缺失时恢复旧版，绝不覆盖冲突目录。"""
     backup = _target(target)
     if backup.exists() or backup.is_symlink():
-        _installed(backup)
+        _installed(backup, allow_legacy=True)
         if target.exists():
             raise ValueError(f'发现未清理的备份，请核对后移出：{backup}')
         backup.rename(target)
 
 
-def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) -> None:
+def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) -> Path | None:
     backup = _target(target)
     if backup.exists() or backup.is_symlink():
         raise ValueError(f'已存在备份，请先恢复：{backup}')
@@ -146,26 +161,36 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) 
                 raise ValueError('安装目标已被占用')
             staged.rename(target)
             return
-        if _installed(target) != old:
+        if _installed(target, allow_legacy=True) != old:
             raise ValueError('安装副本已变化')
+        # 备份放在 skills 扫描范围外。切换完成前保留固定中转路径，供中断恢复。
+        saved = target.parents[1] / datetime.now().strftime('.fern-flow.backup-%Y-%m-%dT%H-%M-%S-%f')
+        if saved.exists() or saved.is_symlink():
+            raise ValueError(f'备份路径已被占用：{saved}')
         target.rename(backup)
         try:
-            if _installed(backup) != old:
+            if _installed(backup, allow_legacy=True) != old:
                 raise ValueError('切换期间原副本已变化')
             staged.rename(target)
+            try:
+                return backup.rename(saved)
+            except BaseException:
+                # 持久备份失败也要回退，不能把已被外部改写的目录当作暂存文件删除。
+                if _installed(target) == meta:
+                    target.rename(staged)
+                raise
         except BaseException:
             if not target.exists() and not target.is_symlink():
                 backup.rename(target)
             raise
-        shutil.rmtree(backup)
 
 
 def _record_bytes(meta: dict) -> bytes:
     return (json.dumps(meta, sort_keys=True, indent=2) + '\n').encode()
 
 
-def install(target: Path, source: Path, version: str, *, adopt: bool = False) -> None:
-    """从 npm 包内的技能目录安装。同版幂等，仅显式接管与原包完全一致的副本。"""
+def install(target: Path, source: Path, version: str, *, adopt: bool = False) -> Path | None:
+    """从 npm 包安装或升级到较新版，替换时返回旧副本的备份路径。"""
     _target(target)
     files = _tree(source)
     meta = _manifest(_read(source.parent.parent / 'package.json'), files, version)
@@ -179,16 +204,20 @@ def install(target: Path, source: Path, version: str, *, adopt: bool = False) ->
             except BaseException:
                 record.unlink(missing_ok=True)
                 raise
-        elif _installed(target) != meta:
-            raise ValueError('已安装其他版本，请使用 update')
-        return
+            return
+        old = _installed(target, allow_legacy=not adopt)
+        if old == meta:
+            return
+        if old['version'] != 'legacy' and parse_version(version) <= parse_version(old['version']):
+            raise ValueError('拒绝同版异包或降级，回退请使用 update --version')
+        return _stage(target, files, meta, old)
     _stage(target, files, meta, None)
 
 
-def replace_from_tarball(target: Path, data: bytes, version: str) -> None:
-    """从调用方已校验 registry 完整性摘要的 npm 包更新或回退受管副本。"""
+def replace_from_tarball(target: Path, data: bytes, version: str, *, allow_legacy: bool = False) -> Path | None:
+    """从调用方已校验 registry 完整性摘要的 npm 包更新或回退，返回旧版备份路径。"""
     _target(target)
-    old = _installed(target)
+    old = _installed(target, allow_legacy=allow_legacy)
     # 限制解压总量（含扩展头），不使用 tar 的路径或权限执行提取。
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
@@ -216,4 +245,4 @@ def replace_from_tarball(target: Path, data: bytes, version: str) -> None:
         raise ValueError('缺少 package.json')
     meta = _manifest(manifest, files, version)
     if meta != old:
-        _stage(target, files, meta, old)
+        return _stage(target, files, meta, old)

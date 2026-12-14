@@ -125,8 +125,8 @@ def _automatic(target: Path, state: Path, current: str, latest: str) -> None:
             return
         data = _download(_metadata(latest))
         recover(target)
-        replace_from_tarball(target, data, latest)
-        _warn(f'已更新到 {latest}，下次调用生效')
+        backup = replace_from_tarball(target, data, latest)
+        _warn(f'已更新到 {latest}，下次调用生效。旧版备份：{backup}')
 
 
 def run_managed(target: Path, args: argparse.Namespace, run) -> int:
@@ -178,7 +178,9 @@ def _command(args: argparse.Namespace) -> dict:
             pkg = load_strict_json((_SOURCE.parents[1] / 'package.json').read_text(encoding='utf-8'))
             if not isinstance(pkg, dict) or pkg.get('name') != 'fern-flow':
                 raise ValueError('请使用 npm 包安装')
-            install(target, _SOURCE, pkg.get('version'), adopt=args.adopt)
+            backup = install(target, _SOURCE, pkg.get('version'), adopt=args.adopt)
+            if backup:
+                result['backup'] = str(backup)
             return dict(result, version=inspect_install(target))
         if args.command == 'auto-update':
             flag = state / 'auto'
@@ -188,16 +190,18 @@ def _command(args: argparse.Namespace) -> dict:
             else:
                 flag.unlink(missing_ok=True)
             return dict(result, autoUpdate=args.mode)
-        current = inspect_install(target)
+        current = inspect_install(target, allow_legacy=True)
         selected = getattr(args, 'version', None)
         if selected is not None:
             parse_version(selected)
         meta = _metadata(selected or 'latest')
         latest = meta['version']
-        status = _status(current, latest)
+        status = 'legacy' if current == 'legacy' else _status(current, latest)
         if args.command == 'check' or current == latest or (not selected and status == 'ahead'):
             return dict(result, current=current, latest=latest, status=status)
-        replace_from_tarball(target, _download(meta), latest)
+        backup = replace_from_tarball(target, _download(meta), latest, allow_legacy=current == 'legacy')
+        if backup:
+            result['backup'] = str(backup)
         if status == 'ahead' and selected:
             # 回退后保持指定版本，避免下次写入又自动升级。
             (state / 'auto').unlink(missing_ok=True)

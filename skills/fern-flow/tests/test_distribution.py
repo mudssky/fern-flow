@@ -57,7 +57,44 @@ class DistributionTests(Project):
         (self.home / 'package/package.json').write_bytes(meta)
 
     def install(self, adopt=False):
-        dist.install(self.target, self.source, '1.0.0', adopt=adopt)
+        return dist.install(self.target, self.source, '1.0.0', adopt=adopt)
+
+    def test_install_upgrades_and_preserves_old_version_outside_skills(self):
+        self.install()
+        files, meta = _package('1.1.0')
+        (self.source / 'scripts/task.py').write_bytes(files['scripts/task.py'])
+        (self.home / 'package/package.json').write_bytes(meta)
+        backup = dist.install(self.target, self.source, '1.1.0')
+        self.assertEqual(backup.parent, self.repo / '.agents')
+        self.assertTrue(backup.name.startswith('.fern-flow.backup-'))
+        self.assertEqual(dist._installed(backup)['version'], '1.0.0')
+        self.assertEqual(dist.inspect_install(self.target), '1.1.0')
+        self.assertIsNone(dist.install(self.target, self.source, '1.1.0'))
+
+    def test_manual_install_and_update_require_exact_legacy_snapshot(self):
+        shutil.copytree(self.source, self.target)
+        script = self.target / 'scripts/task.py'
+        script.write_bytes(b'legacy')
+        hashes = json.loads(_package('legacy')[1])['fernFlowFiles']
+        digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+        with patch.object(dist, '_LEGACY', {digest}):
+            with self.assertRaises(ValueError):
+                dist.inspect_install(self.target)
+            with self.assertRaises(ValueError):
+                dist.replace_from_tarball(self.target, _tar('1.0.0'), '1.0.0')
+            script.write_bytes(b'edited')
+            with self.assertRaises(ValueError):
+                self.install()
+            script.write_bytes(b'legacy')
+            first = self.install()
+            self.assertEqual((first / 'scripts/task.py').read_bytes(), b'legacy')
+            self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+            shutil.rmtree(self.target)
+            first.rename(self.backup)
+            dist.recover(self.target)
+            second = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0', allow_legacy=True)
+            self.assertEqual((second / 'scripts/task.py').read_bytes(), b'legacy')
+            self.assertEqual(dist.inspect_install(self.target), '1.1.0')
 
     def test_install_repeat_update_and_downgrade(self):
         self.install()
@@ -142,6 +179,20 @@ class DistributionTests(Project):
             return rename(src, dest)
 
         with patch.object(Path, 'rename', fail_once), self.assertRaisesRegex(OSError, 'denied'):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        self.assertFalse(self.backup.exists())
+
+    def test_backup_failure_restores_original(self):
+        self.install()
+        rename = Path.rename
+
+        def fail_save(src, dest):
+            if src == self.backup and dest != self.target:
+                raise OSError('denied')
+            return rename(src, dest)
+
+        with patch.object(Path, 'rename', fail_save), self.assertRaisesRegex(OSError, 'denied'):
             dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
         self.assertEqual(dist.inspect_install(self.target), '1.0.0')
         self.assertFalse(self.backup.exists())

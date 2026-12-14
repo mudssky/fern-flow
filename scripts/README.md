@@ -30,7 +30,11 @@ npx fern-flow@latest auto-update off
 
 需要升级或回退到指定版本时使用 `update --version X.Y.Z`，将版本号换成目标稳定版。成功回退会关闭自动更新。以上命令默认使用当前目录，可加 `--project /path/to/project`。
 
-已有副本请先检查来源和本地修改。只有与安装包运行文件完全一致的旧副本才能通过 `install --adopt` 接管。请勿覆盖未保存的改动。
+已有旧版时也可直接执行 `npx fern-flow@latest install`。它使用当前 npm 包升级，重复安装同一版本不会再写文件或生成备份，回退请用 `update --version`。`update` 从公共 registry 获取目标版本。
+
+手动 `install` 和 `update` 会识别完整匹配的历史 FernFlow 副本。`check` 对这类未记录版本的副本返回 `legacy`。无法识别的目录、本地修改及链接均不会被覆盖。与当前安装包完全一致的未受管副本仍可用 `install --adopt` 接管。
+
+实际换版时，旧目录保留在项目的 `.agents/.fern-flow.backup-<时间戳>`，手动命令返回 `backup` 路径。建议把 `/.agents/.fern-flow.backup-*` 加入项目的 `.gitignore`。备份只含技能文件，不包含任务与项目配置。确认新版可用后可手动清理旧备份。
 
 ## 可选的 npm 依赖模式
 
