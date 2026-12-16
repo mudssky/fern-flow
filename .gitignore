@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.tgz
+dist-release/
+node_modules/
+.venv/
+.DS_Store

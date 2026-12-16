@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Upgrade npm for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Run FernFlow unit tests
+        run: python3 -B -m unittest discover -s skills/fern-flow/tests -v
+
+      - name: Run packaging and offline install tests
+        run: python3 -B -m unittest discover -s scripts -v
+
+      - name: Build and verify release tarball
+        id: pack
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          tarball="$(python3 -B scripts/pack.py --check-tag "$RELEASE_TAG" "${RUNNER_TEMP}/fern-flow-release")"
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          ls -la "$tarball"
+
+      - name: Publish to npm via OIDC Trusted Publisher
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL" --provenance --access public
