@@ -80,6 +80,31 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `verify.gate`：省略时若存在任意 `required: true` 命令则自动开启；开启后 `task update --status completed --verified` 会校验 `verify.json` 已通过且业务代码指纹未过期。
 - `verify.ci`：`mode` 支持 `off` / `watch` / `required`；`provider` 支持 `auto`（探测 GitHub origin，否则回退 `command`）/ `github` / `command`（传入 `FERNFLOW_CI_SHA`、`FERNFLOW_CI_REF`、`FERNFLOW_CI_PR` 环境变量）；`onFailure` 支持 `report` / `fix`。仅在已获准并执行远程推送、PR 或 tag 后触发，不改变本地优先边界。
 
+## 调度、独立审查与阶段挂钩（`execution` / `review` / `stageHooks`）
+
+脚本负责按配置确定性算出计划（`dispatch`、`fallback`、`parallel_batches`、`matched_specs`、`hooks`），由宿主 Agent 按自身能力调度或降级：
+
+```json
+{
+  "execution": {"subagent": "prefer"},
+  "review": {
+    "mode": "independent",
+    "minChangedFiles": 5,
+    "paths": ["**/*.tsx", "**/*.css", "**/migrations/**"]
+  },
+  "stageHooks": {
+    "review": [
+      {"when": ["**/*.tsx", "**/*.css"], "skill": "workbench-ux", "required": true},
+      {"when": ["**/*.py"], "skill": "testing-standards", "note": "核对关键分支测试覆盖"}
+    ]
+  }
+}
+```
+
+- `execution.subagent`：`off` / `prefer`（默认）/ `required`。决定审查和 `task plan` 优先派发子代理还是在当前会话降级。
+- `review.mode`：`off`（默认）/ `self` / `independent`；可配合 `minChangedFiles`（正整数）和 `paths`（glob 数组）声明触发条件，二者均省略且 `mode != "off"` 时默认触发。
+- `stageHooks`：键仅限 `brainstorm` / `implement` / `review` / `finish`，每条至少含 `skill` 或 `checklist`，可选 `when`（glob 数组，省略时无条件命中）、`note`、`required`。详情见 [Review](review.md)。
+
 ## 一次配置
 
 用户要求配置时，先展示解析来源，确认存储策略、语言、规范路径及收尾偏好。个人偏好写用户层。项目已有共享配置时，原位维护当前生效的文件，不另建或迁移；没有共享配置且确需覆盖默认值时，才在任务库所在的数据目录新建共享配置。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。

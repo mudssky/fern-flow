@@ -21,6 +21,11 @@ _CI_MODES = ("off", "watch", "required")
 _CI_PROVIDERS = ("auto", "github", "command")
 _CI_EVENTS = ("push", "pr", "tag")
 _CI_ON_FAILURE = ("report", "fix")
+_SUBAGENT_POLICIES = ("off", "prefer", "required")
+_REVIEW_MODES = ("off", "self", "independent")
+_HOOK_STAGES = ("brainstorm", "implement", "review", "finish")
+_EXECUTION_DEFAULTS = {"subagent": "prefer"}
+_REVIEW_DEFAULTS = {"mode": "off", "minChangedFiles": None, "paths": []}
 _VERIFY_CI_DEFAULTS = {
     "mode": "off",
     "provider": "auto",
@@ -46,12 +51,16 @@ class Config:
     commits: dict[str, bool]
     update_spec: dict[str, str]
     verify: dict[str, object]
+    execution: dict[str, object]
+    review: dict[str, object]
+    stage_hooks: dict[str, list[dict[str, object]]]
     sources: dict[str, str]
     warnings: list[str]
 
     def as_dict(self) -> dict:
         """返回可直接序列化为 JSON 的配置快照。"""
         result = asdict(self)
+        result["stageHooks"] = result.pop("stage_hooks")
         for key, enabled in result.pop("commits").items():
             result[key] = {"commit": enabled}
         for mode, policy in result.pop("update_spec").items():
@@ -144,6 +153,43 @@ def _parse_verify_command(name: str, raw: object, source: str) -> dict[str, obje
     return {"cmd": cmd.strip(), "cwd": cwd.strip() if cwd else None, "timeout": timeout, "required": required}
 
 
+def _parse_stage_hook(stage: str, raw: object, source: str) -> dict[str, object]:
+    allowed = {"when", "skill", "checklist", "note", "required"}
+    if not isinstance(raw, dict) or raw.keys() - allowed:
+        raise ValueError(f"{source} 的 stageHooks.{stage} 条目必须是仅支持 {', '.join(sorted(allowed))} 的 JSON 对象")
+    skill = raw.get("skill")
+    if skill is not None and (not isinstance(skill, str) or not skill.strip()):
+        raise ValueError(f"{source} 的 stageHooks.{stage}.skill 必须是非空字符串")
+    checklist = raw.get("checklist")
+    if checklist is not None:
+        if (not isinstance(checklist, list) or not checklist
+                or any(not isinstance(item, str) or not item.strip() for item in checklist)):
+            raise ValueError(f"{source} 的 stageHooks.{stage}.checklist 必须是非空字符串数组")
+        checklist = [item.strip() for item in checklist]
+    if skill is None and checklist is None:
+        raise ValueError(f"{source} 的 stageHooks.{stage} 条目必须至少包含 skill 或 checklist")
+    when = raw.get("when", [])
+    if not isinstance(when, list) or any(not isinstance(pat, str) or not pat.strip() for pat in when):
+        raise ValueError(f"{source} 的 stageHooks.{stage}.when 必须是非空字符串数组")
+    note = raw.get("note")
+    if note is not None and (not isinstance(note, str) or not note.strip()):
+        raise ValueError(f"{source} 的 stageHooks.{stage}.note 必须是非空字符串")
+    required = raw.get("required", False)
+    if not isinstance(required, bool):
+        raise ValueError(f"{source} 的 stageHooks.{stage}.required 必须是布尔值")
+    entry: dict[str, object] = {
+        "when": [pat.strip() for pat in when],
+        "required": required,
+    }
+    if skill is not None:
+        entry["skill"] = skill.strip()
+    if checklist is not None:
+        entry["checklist"] = checklist
+    if note is not None:
+        entry["note"] = note.strip()
+    return entry
+
+
 def _read(path: Path, warnings: list[str]) -> dict[str, object]:
     try:
         data = load_strict_json(path.read_text(encoding="utf-8-sig"))
@@ -154,7 +200,9 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
     if data.get("version", 1) != 1:
         raise ValueError(f"不支持的配置版本：{path}")
     paths = data.get("paths", {})
-    unknown = data.keys() - {"version", "root", "language", "trellis", "paths", "verify", *COMMIT_GROUPS}
+    known_top = {"version", "root", "language", "trellis", "paths", "verify",
+                 "execution", "review", "stageHooks", *COMMIT_GROUPS}
+    unknown = data.keys() - known_top
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
         warnings.append(f"{path} 忽略未知字段：{', '.join(sorted(unknown))}")
@@ -186,6 +234,28 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
                 raise ValueError(f"{path} 的 verify.ci 必须是仅支持 {', '.join(sorted(allowed_ci))} 的 JSON 对象")
             for ci_key, ci_val in ci.items():
                 values[f"verify.ci.{ci_key}"] = ci_val
+    if "execution" in data:
+        execution = data["execution"]
+        allowed_exec = set(_EXECUTION_DEFAULTS)
+        if not isinstance(execution, dict) or execution.keys() - allowed_exec:
+            raise ValueError(f"{path} 的 execution 必须是仅支持 {', '.join(sorted(allowed_exec))} 的 JSON 对象")
+        for exec_key, exec_val in execution.items():
+            values[f"execution.{exec_key}"] = exec_val
+    if "review" in data:
+        review = data["review"]
+        allowed_rev = set(_REVIEW_DEFAULTS)
+        if not isinstance(review, dict) or review.keys() - allowed_rev:
+            raise ValueError(f"{path} 的 review 必须是仅支持 {', '.join(sorted(allowed_rev))} 的 JSON 对象")
+        for rev_key, rev_val in review.items():
+            values[f"review.{rev_key}"] = rev_val
+    if "stageHooks" in data:
+        hooks = data["stageHooks"]
+        if not isinstance(hooks, dict) or hooks.keys() - set(_HOOK_STAGES):
+            raise ValueError(f"{path} 的 stageHooks 必须是仅支持 {', '.join(_HOOK_STAGES)} 的 JSON 对象")
+        for stage_name, stage_items in hooks.items():
+            if not isinstance(stage_items, list):
+                raise ValueError(f"{path} 的 stageHooks.{stage_name} 必须是数组")
+            values[f"stageHooks.{stage_name}"] = stage_items
     return values
 
 
@@ -211,10 +281,17 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     verify_commands: dict[str, dict[str, object]] = {}
     verify_ci: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
                                     for k, v in _VERIFY_CI_DEFAULTS.items()}
+    execution_cfg: dict[str, object] = dict(_EXECUTION_DEFAULTS)
+    review_cfg: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
+                                     for k, v in _REVIEW_DEFAULTS.items()}
+    stage_hooks: dict[str, list[dict[str, object]]] = {stage: [] for stage in _HOOK_STAGES}
     sources.update({f"{group}.commit": "default" for group in commits})
     sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
     sources["verify.gate"] = "default"
     sources.update({f"verify.ci.{key}": "default" for key in verify_ci})
+    sources.update({f"execution.{key}": "default" for key in execution_cfg})
+    sources.update({f"review.{key}": "default" for key in review_cfg})
+    sources.update({f"stageHooks.{stage}": "default" for stage in _HOOK_STAGES})
 
     def apply(fields: dict, source: str) -> None:
         nonlocal verify_gate
@@ -259,6 +336,26 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                         raise ValueError(f"{source} 的 {key} 必须是非负整数")
                 verify_ci[ci_key] = value.strip() if isinstance(value, str) else value
+            elif key.startswith("execution."):
+                exec_key = key.removeprefix("execution.")
+                if exec_key == "subagent" and value not in _SUBAGENT_POLICIES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_SUBAGENT_POLICIES)} 之一")
+                execution_cfg[exec_key] = value
+            elif key.startswith("review."):
+                rev_key = key.removeprefix("review.")
+                if rev_key == "mode" and value not in _REVIEW_MODES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_REVIEW_MODES)} 之一")
+                elif rev_key == "minChangedFiles":
+                    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+                        raise ValueError(f"{source} 的 {key} 必须是正整数或 null")
+                elif rev_key == "paths":
+                    if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
+                        raise ValueError(f"{source} 的 {key} 必须是非空字符串数组")
+                    value = [p.strip() for p in value]
+                review_cfg[rev_key] = value
+            elif key.startswith("stageHooks."):
+                stage_name = key.removeprefix("stageHooks.")
+                stage_hooks[stage_name] = [_parse_stage_hook(stage_name, item, source) for item in value]
             else:
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{source} 的 {key} 必须是非空字符串")
@@ -335,4 +432,5 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
         "ci": verify_ci,
     }
     return Config(project, dirs["root"], tasks, spec, policy, values["language"],
-                  commits, update_spec, verify_cfg, sources, warnings)
+                  commits, update_spec, verify_cfg, execution_cfg, review_cfg,
+                  stage_hooks, sources, warnings)

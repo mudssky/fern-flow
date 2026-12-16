@@ -11,6 +11,7 @@ from storage import is_link, step_fence
 
 
 _PHASE = {'planning': 'brainstorm', 'in_progress': 'implement', 'completed': 'finish'}
+_VALID_PHASES = ('brainstorm', 'implement', 'review', 'finish')
 _CORE = ('prd.md', 'design.md', 'implement.md')
 _ACCEPTANCE = r'验收|acceptance|definition of done'
 _IMPORTANT = r'约束|限制|边界|阻塞|constraints?|limitations?|boundar|blocker'
@@ -19,6 +20,8 @@ _TOPICS = {
     'brainstorm': r'背景|决策|问题|待定|方案|background|decision|question|proposal|context',
     'implement': r'设计|方案|接口|契约|依赖|实施|计划|清单|进度|下一步|执行|验证|决策|'
                  r'design|approach|api|contract|depend|implement|plan|tasks?|checklist|progress|next|verif|decision',
+    'review': r'约束|边界|契约|接口|验证|测试|风险|回归|审查|清单|交付|'
+              r'constraint|boundar|contract|api|verif|test|risk|regress|review|checklist|deliver',
     'finish': r'交付|完成|验证|测试|结果|证据|遗留|偏差|收尾|取消|原因|清单|'
               r'deliver|complet|validat|verif|test|result|evidence|outcome|resolution|reason|checklist',
     'parent': r'共享|全局|共用|整体目标|契约|shared|global|contract|goals?',
@@ -29,7 +32,7 @@ _TOPICS = {
 def _sections(text: str, topic: str):
     """按 ATX 标题切分，子标题继承上级主题，忽略围栏代码中的伪标题。"""
     wanted = _TOPICS[topic]
-    if topic in _PHASE.values():
+    if topic in _VALID_PHASES:
         wanted += '|' + _COMMON
     stack = []
     lines = text.splitlines(keepends=True)
@@ -67,7 +70,7 @@ def _sections(text: str, topic: str):
 
 def _excerpt(text: str, path: Path, topic: str, warnings: list[str], remaining: int) -> str:
     sections = [s for s in _sections(text, topic) if s[2]]
-    current = topic in _PHASE.values()
+    current = topic in _VALID_PHASES
     if len(sections) > 1 and re.fullmatch(r'#\s+[^\n]+', sections[0][2]):
         sections.pop(0)  # 纯文档标题不算遗漏章节，也不能掩盖非标准正文。
     selected = [s for s in sections if s[0]]
@@ -155,7 +158,7 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
     task = db.summary(name)
     if phase is None:
         phase = _PHASE[task['status']]
-    if phase not in _PHASE.values() or level not in ('brief', 'standard', 'full'):
+    if phase not in _VALID_PHASES or level not in ('brief', 'standard', 'full'):
         raise ValueError('无效的上下文阶段或级别')
     warnings = [*cfg.warnings, *(extra_warnings or ())]
     references = []
@@ -223,6 +226,17 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
         limit = 10 if level == 'standard' else None
         references.extend(_references(folder / 'research', warnings, indexes=False, limit=limit))
         references.extend(_references(cfg.spec, warnings, indexes=True, limit=limit))
-    return {'task': task, 'phase': phase, 'level': level, 'path': str(folder),
-            'documents': body, 'parents': parents, 'dependencies': dependencies,
-            'references': sorted(set(references)), 'warnings': warnings}
+    payload = {'task': task, 'phase': phase, 'level': level, 'path': str(folder),
+               'documents': body, 'parents': parents, 'dependencies': dependencies,
+               'references': sorted(set(references)), 'warnings': warnings}
+    if phase == 'review':
+        from review_plan import build_review_bundle
+        payload['review'] = build_review_bundle(cfg)
+    elif level != 'brief' and cfg.stage_hooks.get(phase):
+        from review_plan import _business_changed_files, evaluate_hooks
+        needs_files = any(item.get('when') for item in cfg.stage_hooks[phase])
+        changed = _business_changed_files(cfg) if needs_files else []
+        hooks = evaluate_hooks(cfg, phase, changed)
+        if hooks:
+            payload['stage_hooks'] = hooks
+    return payload

@@ -43,7 +43,11 @@ def parser() -> argparse.ArgumentParser:
     context = sub('context', help='按工作阶段加载上下文')
     context.add_argument('name')
     context.add_argument('--level', choices=['brief', 'standard', 'full'], default='standard')
-    context.add_argument('--phase', choices=['brainstorm', 'implement', 'finish'])
+    context.add_argument('--phase', choices=['brainstorm', 'implement', 'review', 'finish'])
+    plan = sub('plan', help='按 depends_on 依赖图计算无冲突并行执行批次与调度策略')
+    plan.add_argument('--parent', help='按指定父任务的直接子项规划批次')
+    plan.add_argument('--task', action='append', default=[], help='显式指定要规划的任务名，可重复')
+    plan.add_argument('--include-completed', action='store_true', help='包含已完成任务')
     create = sub('create', help='创建规划任务')
     create.add_argument('title')
     create.add_argument('--slug')
@@ -171,6 +175,11 @@ def execute(args: argparse.Namespace):
         return rows
     if args.action == 'validate':
         return db.verify(args.name)
+    if args.action == 'plan':
+        from review_plan import compute_parallel_batches
+        return compute_parallel_batches(cfg, db, parent=args.parent,
+                                        targets=args.task or None,
+                                        include_completed=args.include_completed)
     from context import build_context
     return build_context(cfg, db, db.select(args.name), phase=args.phase, level=args.level,
                          extra_warnings=list(db.errors.values()))
