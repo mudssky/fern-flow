@@ -87,6 +87,22 @@ def parser() -> argparse.ArgumentParser:
                                           help='预览或从归档备份恢复原 Trellis 配置')
     mig_restore.add_argument('--backup', help='备份目录名（仅有一个备份时可省略）')
     mig_restore.add_argument('--apply', action='store_true', help='执行恢复落盘（省略时仅预览）')
+    spec = sub('spec', help='Spec 生命周期治理：按范围召回、只读体检与归档')
+    spec_cmds = spec.add_subparsers(dest='spec_action', required=True)
+    spec_match = spec_cmds.add_parser('match', allow_abbrev=False,
+                                      help='按文件路径或当前 git diff 匹配活跃 Spec 的 scope')
+    spec_match.add_argument('--file', action='append', default=[], help='相对项目根的文件路径，可重复')
+    spec_match.add_argument('--git-diff', action='store_true', help='合并当前 Git 变更文件进行匹配')
+    spec_audit = spec_cmds.add_parser('audit', allow_abbrev=False,
+                                      help='只读体检 Spec 目录（死链、孤儿、失效路径、陈旧核验）')
+    spec_audit.add_argument('--max-per-dir', type=int, default=20, help='单目录规范数阈值，默认 20')
+    spec_audit.add_argument('--stale-days', type=int, default=180, help='last_verified 过期天数阈值，默认 180')
+    spec_archive = spec_cmds.add_parser('archive', allow_abbrev=False,
+                                        help='预览或归档单篇规范至 spec/_archive/')
+    spec_archive.add_argument('target', help='规范相对路径（相对 spec 目录或项目根）')
+    spec_archive.add_argument('--superseded-by', help='替代该规范的新规范路径')
+    spec_archive.add_argument('--reason', help='归档原因说明')
+    spec_archive.add_argument('--apply', action='store_true', help='执行归档落盘（省略时仅预览）')
     return cli
 
 
@@ -102,6 +118,14 @@ def execute(args: argparse.Namespace):
         if args.migrate_action == 'trellis':
             return migrate_trellis(cfg, args)
         return restore_trellis(cfg, args)
+    if args.action == 'spec':
+        from spec_ops import archive_spec, audit_specs, match_specs
+        if args.spec_action == 'match':
+            return match_specs(cfg, files=args.file, git_diff=args.git_diff)
+        if args.spec_action == 'audit':
+            return audit_specs(cfg, max_per_dir=args.max_per_dir, stale_days=args.stale_days)
+        return archive_spec(cfg, args.target, superseded_by=args.superseded_by,
+                            reason=args.reason, apply=args.apply)
     if args.action != 'context':
         for warning in cfg.warnings:
             print(f'FernFlow: {warning}', file=sys.stderr)

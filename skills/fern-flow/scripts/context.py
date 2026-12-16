@@ -6,6 +6,7 @@ from pathlib import Path
 
 from catalog import Catalog
 from config import Config
+from spec_ops import is_archived_dir, read_spec_status
 from storage import is_link, step_fence
 
 
@@ -132,11 +133,15 @@ def _references(folder: Path, warnings: list[str], *, indexes: bool, limit: int 
                 continue
             mode = _kind(path, warnings)
             if stat.S_ISDIR(mode):
+                if indexes and is_archived_dir(path.name):
+                    continue
                 pending.append(path)
             elif stat.S_ISREG(mode) and (not indexes or path.suffix.lower() == '.md'):
                 files.append(path)
         index = directory / 'index.md'
         for path in ([index] if indexes and index in files else files):
+            if indexes and path.name != 'index.md' and read_spec_status(path) == 'archived':
+                continue
             if limit is not None and len(result) >= limit:
                 warnings.append(f'{folder}：引用列表截断至 {limit} 条，按需补读目录')
                 return result

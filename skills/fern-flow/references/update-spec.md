@@ -14,3 +14,23 @@
 3. **选择唯一维护位置**：已有权威文档优先引用或修订；相近条目合并前核对差异。确需新增才创建对应文档和必要索引，不铺空目录。
 4. **写成可执行规则**：交代适用场景、约束、原因和验证方式。比如「导出必须复用列表数据权限，用不同权限账号对比结果」，而不是「注意安全」。
 5. **核对结果**：检查索引可达、引用有效、无冲突和重复，报告变更位置与依据。目标不明、只读或受项目流程限制时只给出建议，不另建平行规范库。
+
+## Frontmatter 与生命周期治理
+
+为支持按变更范围精准召回和定期清理堆积规范，新写或整理的 Spec 可在顶部添加轻量 YAML Frontmatter（无 Frontmatter 的存量 Trellis 规范默认视为 `active`，完全向后兼容）：
+
+```yaml
+---
+status: active # active | deprecated | superseded | archived
+scope:
+  - "src/api/**"
+  - "scripts/pack.py"
+last_verified: 2026-12-17
+tags: [backend, contract]
+---
+```
+
+- **按范围召回**：`task spec match [--file PATH ...] [--git-diff]` 按显式路径或当前 Git 变更匹配活跃规范的 `scope`。
+- **双向复核（含淘汰检查）**：Finish 阶段复核规范时，除检查是否需要新增/修订外，同时检查本次变更是否推翻、替代或淘汰既有 Spec。
+- **只读体检**：`task spec audit [--max-per-dir 20] [--stale-days 180]` 检查 `index.md` 死链、孤儿文档、引用失效代码路径、单目录膨胀和过期核验日期；不修改任何文件。
+- **归档隔离**：删除或归档规范须经用户明确确认。先运行 `task spec archive <path> [--superseded-by PATH] [--reason TEXT]` 预览并核对 `index_references`，获准后加 `--apply` 移入 `spec/_archive/` 并更新 Frontmatter 状态；`task context` 默认跳过 `spec/_archive/` 及 `status: archived` 文档。归档后同步清理对应 `index.md` 链接。
