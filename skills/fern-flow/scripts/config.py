@@ -1,6 +1,7 @@
 """FernFlow 配置发现；所有入口只读，不创建项目或数据目录。"""
 
 import os
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15,6 +16,21 @@ _LOCAL = (".agents/fernflow.local.json", ".trellis/fernflow.local.json", ".fernf
 COMMIT_GROUPS = ("collaborative", "autonomous", "archive")
 _SPEC_DEFAULTS = {"collaborative": "ask", "autonomous": "auto"}
 _POLICIES = ("ask", "reuse", "spec-only", "ignore")
+_CMD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_CI_MODES = ("off", "watch", "required")
+_CI_PROVIDERS = ("auto", "github", "command")
+_CI_EVENTS = ("push", "pr", "tag")
+_CI_ON_FAILURE = ("report", "fix")
+_VERIFY_CI_DEFAULTS = {
+    "mode": "off",
+    "provider": "auto",
+    "command": None,
+    "events": ["push", "pr", "tag"],
+    "timeoutSeconds": 600,
+    "startupGraceSeconds": 30,
+    "onFailure": "report",
+    "maxFixRounds": 2,
+}
 
 
 @dataclass
@@ -29,6 +45,7 @@ class Config:
     language: str
     commits: dict[str, bool]
     update_spec: dict[str, str]
+    verify: dict[str, object]
     sources: dict[str, str]
     warnings: list[str]
 
@@ -100,7 +117,34 @@ def _inside(project: Path, value: str, *, write: bool = False) -> Path:
     return target
 
 
-def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
+def _parse_verify_command(name: str, raw: object, source: str) -> dict[str, object]:
+    if not isinstance(name, str) or not _CMD_NAME_RE.fullmatch(name):
+        raise ValueError(f"{source} 的 verify.commands 命令名无效：{name!r}")
+    if isinstance(raw, str):
+        if not raw.strip():
+            raise ValueError(f"{source} 的 verify.commands.{name} 必须是非空字符串")
+        return {"cmd": raw.strip(), "cwd": None, "timeout": 300, "required": True}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source} 的 verify.commands.{name} 必须是字符串或 JSON 对象")
+    allowed = {"cmd", "cwd", "timeout", "required"}
+    if raw.keys() - allowed or "cmd" not in raw:
+        raise ValueError(f"{source} 的 verify.commands.{name} 仅支持 {', '.join(sorted(allowed))} 且必须含 cmd")
+    cmd = raw["cmd"]
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise ValueError(f"{source} 的 verify.commands.{name}.cmd 必须是非空字符串")
+    cwd = raw.get("cwd")
+    if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+        raise ValueError(f"{source} 的 verify.commands.{name}.cwd 必须是非空相对路径字符串或 null")
+    timeout = raw.get("timeout", 300)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError(f"{source} 的 verify.commands.{name}.timeout 必须是正数")
+    required = raw.get("required", True)
+    if not isinstance(required, bool):
+        raise ValueError(f"{source} 的 verify.commands.{name}.required 必须是布尔值")
+    return {"cmd": cmd.strip(), "cwd": cwd.strip() if cwd else None, "timeout": timeout, "required": required}
+
+
+def _read(path: Path, warnings: list[str]) -> dict[str, object]:
     try:
         data = load_strict_json(path.read_text(encoding="utf-8-sig"))
     except (ValueError, RecursionError) as exc:
@@ -110,11 +154,11 @@ def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
     if data.get("version", 1) != 1:
         raise ValueError(f"不支持的配置版本：{path}")
     paths = data.get("paths", {})
-    unknown = data.keys() - {"version", "root", "language", "trellis", "paths", *COMMIT_GROUPS}
+    unknown = data.keys() - {"version", "root", "language", "trellis", "paths", "verify", *COMMIT_GROUPS}
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
         warnings.append(f"{path} 忽略未知字段：{', '.join(sorted(unknown))}")
-    values = {k: data[k] for k in ("root", "language", "trellis") if k in data}
+    values: dict[str, object] = {k: data[k] for k in ("root", "language", "trellis") if k in data}
     values.update({k: paths[k] for k in ("tasks", "spec") if k in paths})
     for group in COMMIT_GROUPS:
         options = data.get(group, {})
@@ -122,6 +166,26 @@ def _read(path: Path, warnings: list[str]) -> dict[str, str | bool]:
         if not isinstance(options, dict) or options.keys() - allowed:
             raise ValueError(f"{path} 的 {group} 必须是仅支持 {', '.join(sorted(allowed))} 的 JSON 对象")
         values.update({f"{group}.{key}": value for key, value in options.items()})
+    if "verify" in data:
+        verify = data["verify"]
+        allowed_verify = {"gate", "commands", "ci"}
+        if not isinstance(verify, dict) or verify.keys() - allowed_verify:
+            raise ValueError(f"{path} 的 verify 必须是仅支持 {', '.join(sorted(allowed_verify))} 的 JSON 对象")
+        if "gate" in verify:
+            values["verify.gate"] = verify["gate"]
+        if "commands" in verify:
+            cmds = verify["commands"]
+            if not isinstance(cmds, dict):
+                raise ValueError(f"{path} 的 verify.commands 必须是 JSON 对象")
+            for cmd_name, spec in cmds.items():
+                values[f"verify.commands.{cmd_name}"] = spec
+        if "ci" in verify:
+            ci = verify["ci"]
+            allowed_ci = set(_VERIFY_CI_DEFAULTS)
+            if not isinstance(ci, dict) or ci.keys() - allowed_ci:
+                raise ValueError(f"{path} 的 verify.ci 必须是仅支持 {', '.join(sorted(allowed_ci))} 的 JSON 对象")
+            for ci_key, ci_val in ci.items():
+                values[f"verify.ci.{ci_key}"] = ci_val
     return values
 
 
@@ -143,10 +207,17 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
 
     commits = dict.fromkeys(COMMIT_GROUPS, True)
     update_spec = _SPEC_DEFAULTS.copy()
+    verify_gate: bool | None = None
+    verify_commands: dict[str, dict[str, object]] = {}
+    verify_ci: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
+                                    for k, v in _VERIFY_CI_DEFAULTS.items()}
     sources.update({f"{group}.commit": "default" for group in commits})
     sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
+    sources["verify.gate"] = "default"
+    sources.update({f"verify.ci.{key}": "default" for key in verify_ci})
 
     def apply(fields: dict, source: str) -> None:
+        nonlocal verify_gate
         for key, value in fields.items():
             if key.endswith(".commit"):
                 if not isinstance(value, bool):
@@ -156,6 +227,38 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                 if value not in ("ask", "auto"):
                     raise ValueError(f"{source} 的 {key} 必须是 ask 或 auto")
                 update_spec[key.removesuffix(".updateSpec")] = value
+            elif key == "verify.gate":
+                if not isinstance(value, bool):
+                    raise ValueError(f"{source} 的 verify.gate 必须是布尔值")
+                verify_gate = value
+            elif key.startswith("verify.commands."):
+                cmd_name = key.removeprefix("verify.commands.")
+                parsed = _parse_verify_command(cmd_name, value, source)
+                if parsed["cwd"] is not None:
+                    _inside(project, str(parsed["cwd"]))
+                verify_commands[cmd_name] = parsed
+            elif key.startswith("verify.ci."):
+                ci_key = key.removeprefix("verify.ci.")
+                if ci_key == "mode" and value not in _CI_MODES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_CI_MODES)} 之一")
+                elif ci_key == "provider" and value not in _CI_PROVIDERS:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_CI_PROVIDERS)} 之一")
+                elif ci_key == "command" and value is not None and (not isinstance(value, str) or not value.strip()):
+                    raise ValueError(f"{source} 的 {key} 必须是非空字符串或 null")
+                elif ci_key == "events":
+                    if (not isinstance(value, list) or not value
+                            or any(not isinstance(e, str) or e not in _CI_EVENTS for e in value)):
+                        raise ValueError(f"{source} 的 {key} 必须是仅含 {', '.join(_CI_EVENTS)} 的非空数组")
+                    value = list(dict.fromkeys(value))
+                elif ci_key in ("timeoutSeconds", "startupGraceSeconds"):
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                        raise ValueError(f"{source} 的 {key} 必须是正数")
+                elif ci_key == "onFailure" and value not in _CI_ON_FAILURE:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_CI_ON_FAILURE)} 之一")
+                elif ci_key == "maxFixRounds":
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                        raise ValueError(f"{source} 的 {key} 必须是非负整数")
+                verify_ci[ci_key] = value.strip() if isinstance(value, str) else value
             else:
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{source} 的 {key} 必须是非空字符串")
@@ -221,5 +324,15 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             raise ValueError('任务路径与 Trellis 接入策略冲突，请检查 root 和 paths.tasks')
     if tasks.is_relative_to(spec) or spec.is_relative_to(tasks):
         raise ValueError(f"任务和规范目录不可重叠：{tasks}、{spec}")
+    if verify_ci["provider"] == "command" and not verify_ci["command"]:
+        raise ValueError("verify.ci.provider 为 command 时必须配置 verify.ci.command")
+    effective_gate = verify_gate if verify_gate is not None else any(
+        bool(item["required"]) for item in verify_commands.values()
+    )
+    verify_cfg: dict[str, object] = {
+        "gate": effective_gate,
+        "commands": verify_commands,
+        "ci": verify_ci,
+    }
     return Config(project, dirs["root"], tasks, spec, policy, values["language"],
-                  commits, update_spec, sources, warnings)
+                  commits, update_spec, verify_cfg, sources, warnings)

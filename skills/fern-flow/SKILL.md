@@ -19,7 +19,7 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 - 讨论、建项、改范围 → [Brainstorm](references/brainstorm.md)。讨论或只问现状不写盘，保存不等于开工。
 - 查询 → `task list --tree`，历史加 `--archived`，待归档加 `--pending-archive`。只展示，不追问。
 - 继续 → 核对本会话目标或从列表消歧，读 `task context ID --level brief`（按阶段看正文用 `--phase`，需完整正文加 `--level full`）。规划未获批继续讨论，实施中按原范围续做，待归档转 Finish。切换话题不沿用旧任务。
-- 获准开发 → [Implement](references/implement.md)，验收通过默认分批本地提交。
+- 获准开发 → [Implement](references/implement.md)，按需运行 `task verify <任务>` 留证，验收通过默认分批本地提交。
 - 验收、收尾、取消、恢复 → [Finish](references/finish.md)。**验收通过后、提交前必查规范**，不提交也须说明结论和理由。协作批末只问一次归档。
 - 规范候选、体检或归档 → [Update Spec](references/update-spec.md)（`task spec match / audit / archive`）。按授权与 `updateSpec` 写入；初始化与归档需明示。
 

@@ -67,6 +67,15 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'])
     update.add_argument('--status', choices=['planning', 'in_progress', 'completed'])
     update.add_argument('--verified', action='store_true', help='仅在完成实际验收后提供')
+    update.add_argument('--waive-verify', help='用户显式授权豁免验证门禁时的原因说明')
+    verify = sub('verify', help='运行项目验证命令留证或等待远端 CI 终态结果')
+    verify.add_argument('name', nargs='?', help='目标任务名（本地验证必传；--ci 时可选）')
+    verify.add_argument('--only', action='append', default=[], help='仅执行指定的验证命令名，可重复')
+    verify.add_argument('--all', dest='run_all', action='store_true', help='运行全部已配置命令（含非必跑项）')
+    verify.add_argument('--dry-run', action='store_true', help='仅预览将运行的验证命令或 CI 检查，不执行')
+    verify.add_argument('--ci', action='store_true', help='等待当前提交或指定 ref 的远端 CI 终态结果')
+    verify.add_argument('--ref', help='CI 检查目标 Git ref（默认 HEAD）')
+    verify.add_argument('--pr', help='关联 PR 编号（记录到 CI 证据中）')
     archive = sub('archive', help='按月归档任务')
     archive.add_argument('name')
     archive.add_argument('--resolution', choices=['cancelled', 'superseded'])
@@ -109,8 +118,9 @@ def parser() -> argparse.ArgumentParser:
 def execute(args: argparse.Namespace):
     """解析本次调用的数据源并执行单一操作。"""
     write = args.action in ('create', 'update', 'link', 'archive', 'restore')
+    verify_write = args.action == 'verify' and not args.dry_run and bool(args.name)
     cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis,
-                  write=write or args.action == 'commit')
+                  write=write or args.action == 'commit' or verify_write)
     if args.action == 'config':
         return cfg.as_dict()
     if args.action == 'migrate':
@@ -132,6 +142,23 @@ def execute(args: argparse.Namespace):
     if args.action == 'commit':
         from commits import commit
         return commit(cfg, args)
+    if args.action == 'verify':
+        from verify import run_verify, run_verify_ci
+        if args.ci:
+            folder, task_name = None, None
+            if args.name:
+                from catalog import Catalog
+                db = Catalog(cfg.tasks)
+                task_name = db.select(args.name)
+                folder = db.paths[task_name]
+            return run_verify_ci(cfg, folder=folder, task_name=task_name,
+                                 ref=args.ref, pr=args.pr, dry_run=args.dry_run)
+        if not args.name:
+            raise ValueError('本地验证需要提供任务名，或使用 --ci 检查远端 CI')
+        from catalog import Catalog
+        db = Catalog(cfg.tasks)
+        return run_verify(cfg, db, args.name, only=args.only or None,
+                          run_all=args.run_all, dry_run=args.dry_run)
     if write:
         from engine import mutate
         return mutate(cfg, args)

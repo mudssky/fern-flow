@@ -50,6 +50,36 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `updateSpec` 仅支持 `ask` / `auto`，用于控制有候选时的[写入策略](update-spec.md)；只对 `collaborative`、`autonomous` 有效，`archive` 不接受此字段。例：让全自主也先确认只需设置 `{"autonomous":{"updateSpec":"ask"}}`。
 - 组内未知字段或非法值报错。本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `autonomous.updateSpec` 等标明来源。配置不能切换模式或扩大授权，本次明确要求优先。
 
+## 验证与 CI 门禁（`verify`）
+
+未配置 `verify` 时保持完全兼容，不阻断既有流程。按需声明本地验证命令与推送/PR/Tag 后的远端 CI 策略：
+
+```json
+{
+  "verify": {
+    "gate": true,
+    "commands": {
+      "unit": "python3 -B -m unittest discover -s tests -v",
+      "e2e": {"cmd": "npm run e2e", "cwd": "apps/web", "timeout": 300, "required": false}
+    },
+    "ci": {
+      "mode": "watch",
+      "provider": "auto",
+      "command": null,
+      "events": ["push", "pr", "tag"],
+      "timeoutSeconds": 600,
+      "startupGraceSeconds": 30,
+      "onFailure": "report",
+      "maxFixRounds": 2
+    }
+  }
+}
+```
+
+- `verify.commands`：字符串简写默认 `required: true`、`timeout: 300`；对象形式支持 `cmd`、`cwd`（项目内相对路径）、`timeout`、`required`。
+- `verify.gate`：省略时若存在任意 `required: true` 命令则自动开启；开启后 `task update --status completed --verified` 会校验 `verify.json` 已通过且业务代码指纹未过期。
+- `verify.ci`：`mode` 支持 `off` / `watch` / `required`；`provider` 支持 `auto`（探测 GitHub origin，否则回退 `command`）/ `github` / `command`（传入 `FERNFLOW_CI_SHA`、`FERNFLOW_CI_REF`、`FERNFLOW_CI_PR` 环境变量）；`onFailure` 支持 `report` / `fix`。仅在已获准并执行远程推送、PR 或 tag 后触发，不改变本地优先边界。
+
 ## 一次配置
 
 用户要求配置时，先展示解析来源，确认存储策略、语言、规范路径及收尾偏好。个人偏好写用户层。项目已有共享配置时，原位维护当前生效的文件，不另建或迁移；没有共享配置且确需覆盖默认值时，才在任务库所在的数据目录新建共享配置。先预览差异并获准；备份已有文件、保留无关字段、原子替换。重跑 `task config current` 与 `task list`，报告实际来源、跳过项和限制。无差异不创建文件。

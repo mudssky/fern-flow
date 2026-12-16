@@ -94,10 +94,12 @@ def _create(db: Catalog, args) -> str:
     return name
 
 
-def _update(db: Catalog, args, name: str):
+def _update(cfg: Config, db: Catalog, args, name: str):
     record = db.records[name]
     if not any([args.status, args.title, args.description, args.priority]):
         raise ValueError('没有需要更新的字段')
+    if getattr(args, 'waive_verify', None) is not None and (args.status != 'completed' or not args.verified):
+        raise ValueError('--waive-verify 仅可与 --status completed --verified 一同使用')
     if record['status'] == 'completed':
         raise ValueError('已完成的任务不可直接修改；请先归档并恢复，或创建后续任务')
     for key in ('title', 'description', 'priority'):
@@ -111,6 +113,10 @@ def _update(db: Catalog, args, name: str):
             raise ValueError('完成任务需要先实施，验收后显式提供 --verified')
         relations.ready(db.records, name, finishing=True)
         archive.check_complete(db.paths[name])
+        from verify import check_verify_gate
+        waiver = check_verify_gate(cfg, db.paths[name], waive_reason=getattr(args, 'waive_verify', None))
+        if waiver:
+            record.setdefault('meta', {}).setdefault('fernflow', {})['verify_waiver'] = waiver
         record['completedAt'] = date.today().isoformat()
     elif args.status == 'in_progress':
         relations.ready(db.records, name, finishing=False)
@@ -175,7 +181,7 @@ def mutate(cfg: Config, args) -> dict:
             elif args.action == 'update':
                 if args.status == 'in_progress':
                     guard(cfg, name, 'start')
-                _update(db, args, name)
+                _update(cfg, db, args, name)
             else:
                 guard(cfg, name, args.action, db.records[name])
                 _move(db, args, name)
