@@ -1,8 +1,15 @@
 # FernFlow
 
+[![npm 版本](https://img.shields.io/npm/v/fern-flow)](https://www.npmjs.com/package/fern-flow)
+[![CI](https://github.com/mudssky/fern-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/mudssky/fern-flow/actions/workflows/ci.yml)
+[![npm 下载量](https://img.shields.io/npm/dm/fern-flow)](https://www.npmjs.com/package/fern-flow)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/mudssky/fern-flow/blob/main/LICENSE)
+
+[更新日志](https://github.com/mudssky/fern-flow/blob/main/CHANGELOG.md) · [GitHub Releases](https://github.com/mudssky/fern-flow/releases)
+
 FernFlow 为编程 Agent 提供轻量的任务工作流。你可以记录需求、拆分任务、继续上一轮工作，并在验收后归档。任务与规范默认保存在各项目的 `.fernflow/` 目录。
 
-## 项目安装
+## 项目安装（推荐）
 
 准备 Python 3.10+ 和带有 npx 的 Node.js。在项目根运行以下命令。
 
@@ -42,9 +49,36 @@ npx fern-flow@latest auto-update off
 
 旧版内置更新器首次换版时仍可能把备份留在 `.agents/.fern-flow.backup-<时间戳>/`。不会自动迁移或删除这些目录；若仍保留旧备份，请继续在项目根 `.gitignore` 中忽略 `/.agents/.fern-flow.backup-*/`。
 
-## 可选的 npm 依赖模式
+## 其他安装方式
 
-已使用 npm 管理依赖的项目也可选用以下方式。每个项目只选一种安装方式。
+每个项目选一种管理方式。需要 FernFlow 自带的版本检查、自动升级、备份和回退时，使用上面的项目安装器或下面的离线包。
+
+### 离线安装
+
+从同一个 [GitHub Release](https://github.com/mudssky/fern-flow/releases) 下载 `fern-flow-X.Y.Z.tgz` 和 `SHA256SUMS`，不要使用 GitHub 自动生成的源码压缩包。先校验，再用本机 npm 安装到临时工具目录（将版本号替换为实际值）：
+
+```sh
+# macOS 将第一行的 sha256sum 换成 shasum -a 256
+sha256sum -c SHA256SUMS &&
+tools=$(mktemp -d) &&
+npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$tools" ./fern-flow-X.Y.Z.tgz &&
+"$tools/node_modules/.bin/fern-flow" install --project /path/to/project
+```
+
+### 原生 Skills CLI
+
+只想通过 Skills 管理技能时，可直接从 GitHub 安装，例如在 Codex 项目中：
+
+```sh
+npx skills add mudssky/fern-flow --skill fern-flow --agent codex
+python3 -B .agents/skills/fern-flow/scripts/task.py list
+```
+
+该方式从仓库获取技能，不保证与 npm 最新稳定版同步。Skills CLI 管理 `skills-lock.json` 和技能副本，不生成 FernFlow 的 `.fern-flow.json`。请通过 Skills 工具更新，不要在同一目录混用 FernFlow 受管更新命令。
+
+### npm 依赖模式
+
+已使用 npm 管理依赖的项目也可以通过锁文件固定版本：
 
 ```sh
 npm install --save-dev fern-flow skills
