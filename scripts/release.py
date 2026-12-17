@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -87,6 +88,22 @@ def _existing(tag: str) -> tuple[dict | None, bool]:
     return (matches[0] if matches else None), not newer and tag != 'v0.2.0'
 
 
+def _after_write(tag: str, expected: dict[str, str]) -> tuple[dict, bool]:
+    # GitHub 写入后列表可能暂时看不到草稿或新附件。只重读，不重复创建或上传。
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        release, latest = _existing(tag)
+        if not release:
+            continue
+        assets = {a['name']: a.get('digest') for a in release['assets']}
+        if not assets.items() <= expected.items():
+            raise ValueError('现有 Release 附件不匹配，拒绝覆盖')
+        if assets == expected:
+            return release, latest
+    raise ValueError('暂时无法确认草稿或附件，请稍后核对并重试')
+
+
 def publish(tag: str, output: Path) -> None:
     """仅补齐匹配草稿缺少的附件；内容冲突时停止，绝不覆盖或移动标签。"""
     version = _version(tag)
@@ -104,7 +121,7 @@ def publish(tag: str, output: Path) -> None:
     release, latest = _existing(tag)
     if release is None:
         _gh('release', 'create', tag, '--verify-tag', '--draft', '--title', title, '--notes-file', str(notes))
-        release, latest = _existing(tag)
+        release, latest = _after_write(tag, {})
     if (not release or release['name'] != title or release['prerelease']
             or (release['body'] or '').replace('\r\n', '\n').strip() != body):
         raise ValueError('现有 Release 与预期不一致，请人工核对')
@@ -116,9 +133,10 @@ def publish(tag: str, output: Path) -> None:
     missing = [str(output / name) for name in assets if name not in remote]
     if missing:
         _gh('release', 'upload', tag, *missing)
-        updated, latest = _existing(tag)
-        if not updated or {a['name']: a.get('digest') for a in updated['assets']} != assets:
-            raise ValueError('附件上传校验失败，保留草稿')
+        updated, latest = _after_write(tag, assets)
+        if (not updated['draft'] or updated['name'] != title or updated['prerelease']
+                or (updated['body'] or '').replace('\r\n', '\n').strip() != body):
+            raise ValueError('上传期间草稿发生变化，请人工核对')
     _gh('api', 'repos/{owner}/{repo}/git/ref/tags/' + tag)
     _gh('release', 'edit', tag, '--draft=false', '--latest' if latest else '--latest=false')
 

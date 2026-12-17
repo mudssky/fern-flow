@@ -105,6 +105,15 @@ class TestRelease(unittest.TestCase):
                 release.publish('v0.2.0', self.out)
             self.assertEqual(mutations, [])
 
+    def test_read_after_write_waits_for_visibility_without_repeating_writes(self):
+        draft = dict(assets=[])
+        complete = dict(assets=[dict(name='archive', digest='sha256:example')])
+        replies = [(None, True), (draft, True), (complete, True)]
+        with patch.object(release, '_existing', side_effect=replies), patch('release.time.sleep') as sleep:
+            result = release._after_write('v0.2.1', {'archive': 'sha256:example'})
+        self.assertEqual(result, (complete, True))
+        self.assertEqual(sleep.call_count, 2)
+
     def test_backfill_cannot_replace_newer_latest(self):
         later = dict(tag_name='v0.10.0', draft=False, prerelease=False)
         with patch.object(release, '_gh', return_value=json.dumps([[later]])):
