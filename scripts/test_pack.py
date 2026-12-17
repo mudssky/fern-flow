@@ -57,9 +57,11 @@ class TestPack(unittest.TestCase):
                         '--no-fund', '--prefix', str(self.home), str(archive)],
                        cwd=self.home, env=env, check=True, capture_output=True)
         cli = self.home / 'node_modules/.bin/fern-flow'
-        result = subprocess.run([str(cli), 'install', '--project', str(project)],
+        result = subprocess.run([str(cli), 'install', '--project', str(project), '--root', 'team/flow'],
                                 cwd=self.home, env=env, check=True, capture_output=True)
         self.assertEqual(json.loads(result.stdout)['version'], template['version'])
+        self.assertTrue((project / 'team/flow/.gitignore').is_file())
+        self.assertFalse((project / '.fernflow').exists())
         self.assertFalse((project / 'package.json').exists())
         target = project / '.agents/skills/fern-flow'
         for name in PUBLIC:
@@ -134,16 +136,21 @@ urllib.request.build_opener = lambda *args: Registry()
 
         nested = project / 'modules/lib'
         nested.mkdir(parents=True)
-        task = [sys.executable, '-B', nested / '../../.agents/skills/fern-flow/scripts/task.py']
+        root = project.resolve() / '.trellis'
+        root.mkdir()
+        (root / 'fernflow.json').write_text('{"trellis":"reuse"}')
+        task = [sys.executable, '-B', nested / '../../.agents/skills/fern-flow/scripts/task.py',
+                '--root', 'local/work']
         invoke(cli, 'install')
+        self.assertTrue((root / '.gitignore').is_file())
         self.assertEqual(invoke(cli, 'check')['status'], 'available')
         invoke(cli, 'auto-update', 'on')
         self.assertEqual(invoke(*task, 'list'), [])
         self.assertEqual(version(), '0.1.0')
         created = invoke(*task, 'create', '更新验证', '-d', '保留数据')
         self.assertEqual(version(), '0.1.1')
-        root = project.resolve() / '.fernflow'
-        auto_backup, = root.glob('.fern-flow.backup-*')
+        auto_backup, = (project / 'local/work').glob('.fern-flow.backup-*')
+        self.assertTrue((auto_backup.parent / '.gitignore').is_file())
         self.assertEqual(json.loads((auto_backup / '.fern-flow.json').read_bytes())['version'], '0.1.0')
         self.assertEqual(invoke(cli, 'check')['status'], 'current')
         previous = Path(invoke(cli, 'update', '--version', '0.1.0')['backup'])
@@ -151,14 +158,15 @@ urllib.request.build_opener = lambda *args: Registry()
         self.assertEqual(json.loads((previous / '.fern-flow.json').read_bytes())['version'], '0.1.1')
         self.assertEqual(version(), '0.1.0')
         self.assertEqual(invoke(*task, 'list')[0]['dir'], created['dir'])
-        result = invoke(cli, 'update')
+        result = invoke(cli, 'update', '--root', 'team/data')
         self.assertEqual(result['version'], '0.1.1')
-        self.assertEqual(Path(result['backup']).parent, root)
+        self.assertEqual(Path(result['backup']).parent, project.resolve() / 'team/data')
         self.assertNotEqual(Path(result['backup']), previous)
         self.assertTrue(previous.is_dir())
         self.assertNotIn('backup', invoke(cli, 'update'))
-        self.assertEqual(set(root.glob('.fern-flow.backup-*')), {auto_backup, previous, Path(result['backup'])})
-        self.assertFalse(list((project / '.agents').glob('.fern-flow.backup-*')))
+        self.assertEqual(set(project.resolve().rglob('.fern-flow.backup-*')),
+                         {auto_backup.resolve(), previous, Path(result['backup'])})
+        self.assertFalse((project / '.fernflow').exists())
 
     def test_reject_unreviewed_or_tampered_release(self):
         with self.assertRaises(ValueError):

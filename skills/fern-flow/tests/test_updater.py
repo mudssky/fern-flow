@@ -74,7 +74,7 @@ class UpdaterTests(Project):
         auto.assert_not_called()
         execute.return_value.returncode = 0
         self.assertEqual(updater.run_managed(self.target, write, run), 0)
-        auto.assert_called_once_with(self.target, self.state, '1.1.0', '1.2.0')
+        auto.assert_called_once_with(self.target, self.state, '1.1.0', '1.2.0', write)
         with patch.object(updater, '_daily', return_value='2.0.0'):
             updater.run_managed(self.target, write, run)
         switch.mode = 'off'
@@ -111,7 +111,7 @@ class UpdaterTests(Project):
         flag = self.state / 'auto'
         self.state.mkdir(parents=True)
         flag.touch()
-        args = argparse.Namespace(command='update', project=self.repo, version=None)
+        args = argparse.Namespace(command='update', project=self.repo, version=None, root=None, trellis=None)
         self.enter(patch.object(updater, 'inspect_install', return_value='1.3.0'))
         self.enter(patch.object(updater, '_download', return_value=b'archive'))
         replace = self.enter(patch.object(updater, 'replace_from_tarball'))
@@ -141,12 +141,24 @@ class UpdaterTests(Project):
         dist['integrity'] = 'sha512-' + base64.b64encode(hashlib.sha512(data).digest()).decode()
         self.assertEqual(updater._download(self.meta), data)
 
+    def test_auto_update_does_not_cross_project_boundaries(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / 'auto').touch()
+        other = self.home / 'other'
+        other.mkdir()
+        args = argparse.Namespace(project=other, root='data', trellis=None)
+        with patch.object(updater, 'inspect_install', return_value='1.0.0'):
+            updater._automatic(self.target, self.state, '1.0.0', '1.2.0', args)
+        self.fetch.assert_not_called()
+        self.assertFalse(any(other.iterdir()))
+
     def test_busy_or_changed_target_defers_update(self):
+        args = argparse.Namespace(project=self.repo, root=None, trellis=None)
         self.state.mkdir(parents=True)
         (self.state / 'auto').touch()
         with updater._lock(self.state / 'install.lock', shared=True):
             with self.assertRaises(OSError):
-                updater._automatic(self.target, self.state, '1.0.0', '1.2.0')
+                updater._automatic(self.target, self.state, '1.0.0', '1.2.0', args)
         with patch.object(updater, 'inspect_install', return_value='1.1.0'):
-            updater._automatic(self.target, self.state, '1.0.0', '1.2.0')
+            updater._automatic(self.target, self.state, '1.0.0', '1.2.0', args)
         self.fetch.assert_not_called()

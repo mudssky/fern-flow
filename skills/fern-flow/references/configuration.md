@@ -17,6 +17,8 @@
 
 JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推导值。可选 `version` 仅支持数字 1，未知键会警告。`language` 默认 `auto`，由 Agent 按用户与项目语言写正文。不要把凭据写入配置。
 
+安装与换版使用生效的 `root` 存放技能备份和对应的 `.gitignore`，不跟随单独覆盖的任务或规范目录。一次性参数不会持久化；手动 `install` 或 `update` 时可同样传入 `--root` 或 `--trellis`。
+
 ## 选择目标
 
 - `ask`（默认）：发现 Trellis 后首次写入前确认，未选时的空列表不代表旧项目没有任务。

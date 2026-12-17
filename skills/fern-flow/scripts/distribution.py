@@ -14,6 +14,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
+from config import TrellisChoiceRequired, resolve
 from storage import UPGRADE_BACKUP_PREFIX, atomic_replace, check_name, is_link, load_strict_json
 
 
@@ -140,10 +141,20 @@ def recover(target: Path) -> None:
         backup.rename(target)
 
 
-def _prepare_backups(target: Path) -> Path:
-    """在安装项目而非任务库下准备持久备份，切换前先确保忽略规则可写入。"""
-    root = target.absolute().parents[2] / '.fernflow'
-    root.mkdir(exist_ok=True)
+def _prepare_backups(target: Path, root_arg: str | None, trellis: str | None, *, replacing: bool) -> Path | None:
+    """按安装项目的生效数据根准备备份，不从可单独覆盖的 tasks/spec 路径反推。"""
+    project = target.absolute().parents[2]
+    try:
+        cfg = resolve(project, project=project, root=root_arg, trellis=trellis, write=True)
+    except TrellisChoiceRequired:
+        # 未决定迁移策略时仍可先安装技能来执行迁移，但实际换版不能猜备份位置。
+        if replacing:
+            raise
+        return None
+    root = cfg.root
+    if root.is_relative_to(target.absolute().parent):
+        raise ValueError(f'备份目录不能位于技能安装目录中：{root}')
+    root.mkdir(parents=True, exist_ok=True)
     info = root.lstat()
     if is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise ValueError(f'备份目录不能是链接或非目录：{root}')
@@ -167,7 +178,8 @@ def _prepare_backups(target: Path) -> Path:
     return root
 
 
-def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) -> Path | None:
+def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None,
+           root: str | None, trellis: str | None) -> Path | None:
     backup = _target(target)
     if backup.exists() or backup.is_symlink():
         raise ValueError(f'已存在备份，请先恢复：{backup}')
@@ -183,7 +195,7 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) 
         if _installed(staged) != meta:
             raise ValueError('暂存目录复核失败')
         _target(target)
-        backup_root = _prepare_backups(target)
+        backup_root = _prepare_backups(target, root, trellis, replacing=old is not None)
         if old is None:
             if target.exists():
                 raise ValueError('安装目标已被占用')
@@ -192,6 +204,7 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) 
         if _installed(target, allow_legacy=True) != old:
             raise ValueError('安装副本已变化')
         # 备份放在 skills 扫描范围外。切换完成前保留固定中转路径，供中断恢复。
+        assert backup_root is not None
         saved = backup_root / (UPGRADE_BACKUP_PREFIX + datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f'))
         if saved.exists() or saved.is_symlink():
             raise ValueError(f'备份路径已被占用：{saved}')
@@ -217,14 +230,15 @@ def _record_bytes(meta: dict) -> bytes:
     return (json.dumps(meta, sort_keys=True, indent=2) + '\n').encode()
 
 
-def install(target: Path, source: Path, version: str, *, adopt: bool = False) -> Path | None:
+def install(target: Path, source: Path, version: str, *, adopt: bool = False,
+            root: str | None = None, trellis: str | None = None) -> Path | None:
     """从 npm 包安装或升级到较新版，替换时返回旧副本的备份路径。"""
     _target(target)
     files = _tree(source)
     meta = _manifest(_read(source.parent.parent / 'package.json'), files, version)
     if target.exists():
         if adopt and _tree(target) == files:
-            _prepare_backups(target)
+            _prepare_backups(target, root, trellis, replacing=False)
             record = target / _RECORD
             out = record.open('xb')
             try:
@@ -236,15 +250,16 @@ def install(target: Path, source: Path, version: str, *, adopt: bool = False) ->
             return
         old = _installed(target, allow_legacy=not adopt)
         if old == meta:
-            _prepare_backups(target)
+            _prepare_backups(target, root, trellis, replacing=False)
             return
         if old['version'] != 'legacy' and parse_version(version) <= parse_version(old['version']):
             raise ValueError('拒绝同版异包或降级，回退请使用 update --version')
-        return _stage(target, files, meta, old)
-    _stage(target, files, meta, None)
+        return _stage(target, files, meta, old, root, trellis)
+    _stage(target, files, meta, None, root, trellis)
 
 
-def replace_from_tarball(target: Path, data: bytes, version: str, *, allow_legacy: bool = False) -> Path | None:
+def replace_from_tarball(target: Path, data: bytes, version: str, *, allow_legacy: bool = False,
+                         root: str | None = None, trellis: str | None = None) -> Path | None:
     """从调用方已校验 registry 完整性摘要的 npm 包更新或回退，返回旧版备份路径。"""
     _target(target)
     old = _installed(target, allow_legacy=allow_legacy)
@@ -275,4 +290,4 @@ def replace_from_tarball(target: Path, data: bytes, version: str, *, allow_legac
         raise ValueError('缺少 package.json')
     meta = _manifest(manifest, files, version)
     if meta != old:
-        return _stage(target, files, meta, old)
+        return _stage(target, files, meta, old, root, trellis)

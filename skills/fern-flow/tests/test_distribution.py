@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,9 @@ def _tar(version, *, link=False, corrupt=False, **extra):
 class DistributionTests(Project):
     def setUp(self):
         super().setUp()
+        env = patch.dict(os.environ, self.env, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
         self.source = self.home / 'package/skills/fern-flow'
         self.target = self.repo / '.agents/skills/fern-flow'
         self.backup = self.target.with_name('.fern-flow.backup')
@@ -116,11 +120,51 @@ class DistributionTests(Project):
         self.target = nested / '.agents/skills/fern-flow'
         self.install()
         backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
-        self.assertEqual(backup.parent, nested / '.fernflow')
+        self.assertEqual(backup.parent, nested / '.trellis')
+        self.assertEqual((nested / '.trellis/.gitignore').read_bytes(), b'/.fern-flow.backup-*/\n')
         self.assertFalse((self.repo / '.fernflow').exists())
-        self.assertFalse((nested / '.fernflow/tasks').exists())
+        self.assertFalse((nested / '.fernflow').exists())
         cfg = self.invoke('--project', nested, 'config', 'current')
         self.assertEqual(Path(cfg['tasks']), nested / '.trellis/tasks')
+
+    def test_custom_root_uses_config_precedence_not_task_or_spec_paths(self):
+        user = Path(self.env['APPDATA'] if os.name == 'nt' else self.env['XDG_CONFIG_HOME'])
+        config = user / 'fernflow/config.json'
+        config.parent.mkdir(parents=True)
+        config.write_text('{"root":"user/data"}')
+        self.install()
+        self.assertTrue((self.repo / 'user/data/.gitignore').is_file())
+        (self.repo / '.fernflow.json').write_text(
+            '{"root":"team/flow","paths":{"tasks":"work/items","spec":"guides"}}')
+        first = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(first.parent, self.repo / 'team/flow')
+        with patch.dict(os.environ, FERNFLOW_ROOT='local/data'):
+            second = dist.replace_from_tarball(self.target, _tar('1.2.0'), '1.2.0')
+            self.assertEqual(second.parent, self.repo / 'local/data')
+        for backup in (first, second):
+            self.assertTrue((backup.parent / '.gitignore').is_file())
+        for path in ('.fernflow', 'work', 'guides'):
+            self.assertFalse((self.repo / path).exists())
+
+    def test_unresolved_trellis_allows_bootstrap_but_does_not_guess_backup_root(self):
+        (self.repo / '.trellis/tasks').mkdir(parents=True)
+        self.install()
+        with self.assertRaisesRegex(ValueError, '--trellis'):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        self.assertFalse((self.repo / '.fernflow').exists())
+        self.assertFalse((self.repo / '.trellis/.gitignore').exists())
+        saved = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0', trellis='spec-only')
+        self.assertEqual(saved.parent, self.repo / '.fernflow')
+        self.assertFalse((self.repo / '.trellis/.gitignore').exists())
+
+    def test_custom_backup_root_cannot_escape_or_modify_installed_files(self):
+        self.install()
+        for root in ('../outside', '.agents/skills/fern-flow/data', '.git/data'):
+            with self.subTest(root=root), self.assertRaises(ValueError):
+                dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0', root=root)
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        self.assertFalse((self.home / 'outside').exists())
 
     def test_nested_installer_files_do_not_shadow_parent_tasks(self):
         (self.repo / '.fernflow/tasks').mkdir(parents=True)

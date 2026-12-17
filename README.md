@@ -34,7 +34,11 @@ npx fern-flow@latest auto-update off
 
 手动 `install` 和 `update` 会识别完整匹配的历史 FernFlow 副本。`check` 对这类未记录版本的副本返回 `legacy`。无法识别的目录、本地修改及链接均不会被覆盖。与当前安装包完全一致的未受管副本仍可用 `install --adopt` 接管。
 
-实际换版时，旧技能副本保存在安装项目的 `.fernflow/.fern-flow.backup-<时间戳>/`，手动命令返回 `backup` 路径。即使任务库复用 Trellis，备份位置也不变。安装和换版会在 `.fernflow/.gitignore` 中补齐 `/.fern-flow.backup-*/`，建议提交这份忽略文件。该规则不影响 `tasks/archive/`、规范或项目配置。
+实际换版时，旧技能副本保存在 `<root>/.fern-flow.backup-<时间戳>/`，手动命令返回 `backup` 路径。安装和换版会在同一数据根的 `.gitignore` 中补齐 `/.fern-flow.backup-*/`，建议提交这份忽略文件。该规则不影响任务归档、规范或项目配置。
+
+数据根以 `task.py config current` 的 `root` 为准：默认是 `.fernflow/`，复用已有 Trellis 时是 `.trellis/`，也可以是项目内的自定义目录。单独配置 `paths.tasks` 或 `paths.spec` 不改变备份位置。`install` 和 `update` 支持单次传入 `--root team/flow` 或 `--trellis reuse`；自动换版沿用本次任务的选择。跨项目借用脚本时跳过自动换版。
+
+项目已有 Trellis 但还未选择接入策略时，可以先安装技能，不会猜测目录或写入忽略文件。实际换版前请先选择策略或指定数据根。
 
 旧版内置更新器首次换版时仍可能把备份留在 `.agents/.fern-flow.backup-<时间戳>/`。不会自动迁移或删除这些目录；若仍保留旧备份，请继续在项目根 `.gitignore` 中忽略 `/.agents/.fern-flow.backup-*/`。
 

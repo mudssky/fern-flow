@@ -38,6 +38,10 @@ _VERIFY_CI_DEFAULTS = {
 }
 
 
+class TrellisChoiceRequired(ValueError):
+    """项目尚未决定复用 Trellis 还是使用独立数据目录。"""
+
+
 @dataclass
 class Config:
     """生效配置，路径均为绝对路径；sources 标明各字段的来源。"""
@@ -403,7 +407,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     if (dual and not chosen) or (existing and policy == "ask" and "root" not in values):
         message = "发现已有 .trellis，请先通过 --trellis 选择接入策略或用 --root 指定数据目录"
         if write:
-            raise ValueError(message)
+            raise TrellisChoiceRequired(message)
         warnings.append(message)
     if "root" not in values:
         if existing and policy == "reuse":
