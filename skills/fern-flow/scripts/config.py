@@ -5,7 +5,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from storage import is_link, load_strict_json
+from storage import UPGRADE_BACKUP_PREFIX, is_link, load_strict_json
 
 
 TRELLIS_CONFIG = ".trellis/fernflow.json"
@@ -82,6 +82,17 @@ def _has_trellis(project: Path) -> bool:
             or (base / ".version").is_file() or (project / TRELLIS_CONFIG).is_file())
 
 
+def _has_fernflow(project: Path) -> bool:
+    root = project / ".fernflow"
+    if not root.exists():
+        return False
+    # 安装器单独创建的忽略文件和备份不代表子仓另有任务库。保留空目录的旧标记语义。
+    if is_link(root.lstat()) or not (root / ".gitignore").is_file():
+        return True
+    return any(p.name != ".gitignore" and not p.name.startswith(UPGRADE_BACKUP_PREFIX)
+               for p in root.iterdir())
+
+
 def _discover(cwd: Path) -> Path:
     home = Path.home().resolve()
     git_root = None
@@ -92,7 +103,7 @@ def _discover(cwd: Path) -> Path:
         if git_root is None and (directory / ".git").exists():
             git_root = directory
         # 子仓的 Git 边界不一定是父仓统一管理任务的边界。
-        if ((directory / ".fernflow").exists() or _has_trellis(directory)
+        if (_has_fernflow(directory) or _has_trellis(directory)
                 or any((directory / key).exists() for key in (*_LOCAL, *_SHARED))):
             if found is not None:
                 raise ValueError(f"发现多个项目 {found}、{directory}，请用 --project 指定")

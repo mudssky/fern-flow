@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -65,11 +66,110 @@ class DistributionTests(Project):
         (self.source / 'scripts/task.py').write_bytes(files['scripts/task.py'])
         (self.home / 'package/package.json').write_bytes(meta)
         backup = dist.install(self.target, self.source, '1.1.0')
-        self.assertEqual(backup.parent, self.repo / '.agents')
+        self.assertEqual(backup.parent, self.repo / '.fernflow')
         self.assertTrue(backup.name.startswith('.fern-flow.backup-'))
         self.assertEqual(dist._installed(backup)['version'], '1.0.0')
         self.assertEqual(dist.inspect_install(self.target), '1.1.0')
         self.assertIsNone(dist.install(self.target, self.source, '1.1.0'))
+
+    def test_git_ignores_only_upgrade_backups(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.repo, env=self.env, text=True)
+
+        git('init', '-q')
+        self.install()
+        root = self.repo / '.fernflow'
+        ignore = root / '.gitignore'
+        self.assertEqual(ignore.read_bytes(), b'/.fern-flow.backup-*/\n')
+        self.assertEqual(list(root.iterdir()), [ignore])
+        # 模拟旧项目已有未以换行结尾的自定义规则。
+        original = b'# local\r\n/local/'
+        ignore.write_bytes(original)
+        backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(ignore.read_bytes(), original + b'\r\n/.fern-flow.backup-*/\r\n')
+        self.assertIn('/.fern-flow.backup-*/', git('check-ignore', '-v', str(backup / 'SKILL.md')))
+        paths = ['tasks/archive/2026-01/example/prd.md', 'spec/index.md', 'config.json']
+        for name in paths:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        for output in (git('status', '--porcelain', '-uall'), git('add', '--dry-run', '.')):
+            self.assertNotIn(backup.name, output)
+            for name in ['.gitignore', *paths]:
+                self.assertIn('.fernflow/' + name, output)
+        self.assertEqual(git('ls-files'), '')
+
+    def test_repeat_install_repairs_missing_rule_without_creating_backups(self):
+        self.install()
+        ignore = self.repo / '.fernflow/.gitignore'
+        ignore.write_bytes(b'# custom\n')
+        self.install()
+        with patch.object(dist, 'atomic_replace', side_effect=AssertionError('重复写入')):
+            self.install()
+        self.assertEqual(ignore.read_bytes(), b'# custom\n/.fern-flow.backup-*/\n')
+        self.assertEqual(list(ignore.parent.iterdir()), [ignore])
+
+    def test_nested_install_with_trellis_keeps_backups_local(self):
+        nested = self.repo / 'modules/lib'
+        (nested / '.trellis/tasks').mkdir(parents=True)
+        (nested / '.trellis/fernflow.json').write_text('{"trellis":"reuse"}')
+        self.target = nested / '.agents/skills/fern-flow'
+        self.install()
+        backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(backup.parent, nested / '.fernflow')
+        self.assertFalse((self.repo / '.fernflow').exists())
+        self.assertFalse((nested / '.fernflow/tasks').exists())
+        cfg = self.invoke('--project', nested, 'config', 'current')
+        self.assertEqual(Path(cfg['tasks']), nested / '.trellis/tasks')
+
+    def test_nested_installer_files_do_not_shadow_parent_tasks(self):
+        (self.repo / '.fernflow/tasks').mkdir(parents=True)
+        child = self.repo / 'child'
+        (child / '.git').mkdir(parents=True)
+        self.target = child / '.agents/skills/fern-flow'
+        self.install()
+        dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        cfg = self.invoke('config', 'current', cwd=child)
+        self.assertEqual(Path(cfg['tasks']), self.repo / '.fernflow/tasks')
+        (child / '.fernflow/tasks').mkdir()
+        self.assertIn('--project', self.invoke('config', 'current', cwd=child, ok=False))
+
+    def test_existing_backup_is_never_replaced(self):
+        self.install()
+        saved = self.repo / '.fernflow/.fern-flow.backup-fixed'
+        saved.mkdir()
+        with patch.object(dist, 'datetime') as clock:
+            clock.now.return_value.strftime.return_value = 'fixed'
+            with self.assertRaisesRegex(ValueError, '备份路径'):
+                dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(list(saved.iterdir()), [])
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+
+    def test_backup_links_and_ignore_write_failure_block_switch(self):
+        self.install()
+        root = self.repo / '.fernflow'
+        ignore = root / '.gitignore'
+        ignore.write_bytes(b'# keep')
+        with patch.object(dist, 'atomic_replace', side_effect=OSError('denied')), self.assertRaises(OSError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(ignore.read_bytes(), b'# keep')
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
+        outside = self.home / 'external'
+        outside.mkdir()
+        ignore.unlink()
+        try:
+            ignore.symlink_to(outside / 'missing')
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f'无法创建测试链接：{exc}')
+        with self.assertRaises(ValueError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        ignore.unlink()
+        root.rmdir()
+        root.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(dist.inspect_install(self.target), '1.0.0')
 
     def test_manual_install_and_update_require_exact_legacy_snapshot(self):
         shutil.copytree(self.source, self.target)

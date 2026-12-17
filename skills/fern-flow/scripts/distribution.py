@@ -14,7 +14,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
-from storage import check_name, is_link, load_strict_json
+from storage import UPGRADE_BACKUP_PREFIX, atomic_replace, check_name, is_link, load_strict_json
 
 
 _RECORD = '.fern-flow.json'
@@ -140,6 +140,33 @@ def recover(target: Path) -> None:
         backup.rename(target)
 
 
+def _prepare_backups(target: Path) -> Path:
+    """在安装项目而非任务库下准备持久备份，切换前先确保忽略规则可写入。"""
+    root = target.absolute().parents[2] / '.fernflow'
+    root.mkdir(exist_ok=True)
+    info = root.lstat()
+    if is_link(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f'备份目录不能是链接或非目录：{root}')
+
+    ignore = root / '.gitignore'
+    rule = f'/{UPGRADE_BACKUP_PREFIX}*/'.encode()
+    try:
+        data = _read(ignore)
+    except FileNotFoundError:
+        data, mode = b'', None
+    else:
+        if b'\0' in data:
+            raise ValueError(f'无法安全追加 Git 忽略规则：{ignore}')
+        if rule in data.splitlines():
+            return root
+        mode = stat.S_IMODE(ignore.lstat().st_mode)
+    newline = b'\r\n' if b'\r\n' in data else b'\n'
+    if data and not data.endswith(b'\n'):
+        data += newline
+    atomic_replace(ignore, data + rule + newline, mode)
+    return root
+
+
 def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) -> Path | None:
     backup = _target(target)
     if backup.exists() or backup.is_symlink():
@@ -156,6 +183,7 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) 
         if _installed(staged) != meta:
             raise ValueError('暂存目录复核失败')
         _target(target)
+        backup_root = _prepare_backups(target)
         if old is None:
             if target.exists():
                 raise ValueError('安装目标已被占用')
@@ -164,7 +192,7 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None) 
         if _installed(target, allow_legacy=True) != old:
             raise ValueError('安装副本已变化')
         # 备份放在 skills 扫描范围外。切换完成前保留固定中转路径，供中断恢复。
-        saved = target.parents[1] / datetime.now().strftime('.fern-flow.backup-%Y-%m-%dT%H-%M-%S-%f')
+        saved = backup_root / (UPGRADE_BACKUP_PREFIX + datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f'))
         if saved.exists() or saved.is_symlink():
             raise ValueError(f'备份路径已被占用：{saved}')
         target.rename(backup)
@@ -196,6 +224,7 @@ def install(target: Path, source: Path, version: str, *, adopt: bool = False) ->
     meta = _manifest(_read(source.parent.parent / 'package.json'), files, version)
     if target.exists():
         if adopt and _tree(target) == files:
+            _prepare_backups(target)
             record = target / _RECORD
             out = record.open('xb')
             try:
@@ -207,6 +236,7 @@ def install(target: Path, source: Path, version: str, *, adopt: bool = False) ->
             return
         old = _installed(target, allow_legacy=not adopt)
         if old == meta:
+            _prepare_backups(target)
             return
         if old['version'] != 'legacy' and parse_version(version) <= parse_version(old['version']):
             raise ValueError('拒绝同版异包或降级，回退请使用 update --version')

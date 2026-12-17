@@ -30,11 +30,13 @@ npx fern-flow@latest auto-update off
 
 需要升级或回退到指定版本时使用 `update --version X.Y.Z`，将版本号换成目标稳定版。成功回退会关闭自动更新。以上命令默认使用当前目录，可加 `--project /path/to/project`。
 
-已有旧版时也可直接执行 `npx fern-flow@latest install`。它使用当前 npm 包升级，重复安装同一版本不会再写文件或生成备份，回退请用 `update --version`。`update` 从公共 registry 获取目标版本。
+已有旧版时也可直接执行 `npx fern-flow@latest install`。它使用当前 npm 包升级，重复安装同一版本只会补齐缺失的备份忽略规则，不替换技能或生成备份。回退请用 `update --version`。`update` 从公共 registry 获取目标版本。
 
 手动 `install` 和 `update` 会识别完整匹配的历史 FernFlow 副本。`check` 对这类未记录版本的副本返回 `legacy`。无法识别的目录、本地修改及链接均不会被覆盖。与当前安装包完全一致的未受管副本仍可用 `install --adopt` 接管。
 
-实际换版时，旧目录保留在项目的 `.agents/.fern-flow.backup-<时间戳>`，手动命令返回 `backup` 路径。建议把 `/.agents/.fern-flow.backup-*` 加入项目的 `.gitignore`。备份只含技能文件，不包含任务与项目配置。确认新版可用后可手动清理旧备份。
+实际换版时，旧技能副本保存在安装项目的 `.fernflow/.fern-flow.backup-<时间戳>/`，手动命令返回 `backup` 路径。即使任务库复用 Trellis，备份位置也不变。安装和换版会在 `.fernflow/.gitignore` 中补齐 `/.fern-flow.backup-*/`，建议提交这份忽略文件。该规则不影响 `tasks/archive/`、规范或项目配置。
+
+旧版内置更新器首次换版时仍可能把备份留在 `.agents/.fern-flow.backup-<时间戳>/`。不会自动迁移或删除这些目录；若仍保留旧备份，请继续在项目根 `.gitignore` 中忽略 `/.agents/.fern-flow.backup-*/`。
 
 ## 可选的 npm 依赖模式
 

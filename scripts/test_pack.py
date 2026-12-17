@@ -142,16 +142,23 @@ urllib.request.build_opener = lambda *args: Registry()
         self.assertEqual(version(), '0.1.0')
         created = invoke(*task, 'create', '更新验证', '-d', '保留数据')
         self.assertEqual(version(), '0.1.1')
+        root = project.resolve() / '.fernflow'
+        auto_backup, = root.glob('.fern-flow.backup-*')
+        self.assertEqual(json.loads((auto_backup / '.fern-flow.json').read_bytes())['version'], '0.1.0')
         self.assertEqual(invoke(cli, 'check')['status'], 'current')
         previous = Path(invoke(cli, 'update', '--version', '0.1.0')['backup'])
+        self.assertEqual(previous.parent, root)
         self.assertEqual(json.loads((previous / '.fern-flow.json').read_bytes())['version'], '0.1.1')
         self.assertEqual(version(), '0.1.0')
         self.assertEqual(invoke(*task, 'list')[0]['dir'], created['dir'])
         result = invoke(cli, 'update')
         self.assertEqual(result['version'], '0.1.1')
+        self.assertEqual(Path(result['backup']).parent, root)
         self.assertNotEqual(Path(result['backup']), previous)
         self.assertTrue(previous.is_dir())
         self.assertNotIn('backup', invoke(cli, 'update'))
+        self.assertEqual(set(root.glob('.fern-flow.backup-*')), {auto_backup, previous, Path(result['backup'])})
+        self.assertFalse(list((project / '.agents').glob('.fern-flow.backup-*')))
 
     def test_reject_unreviewed_or_tampered_release(self):
         with self.assertRaises(ValueError):
