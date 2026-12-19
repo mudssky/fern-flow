@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
+### 新增
+
+- **运行期全量调用记录与可重算统计底座**：
+  - 在 `<root>/.runtime/events-YYYY-MM.jsonl`（复用 `.trellis` 时隔离在 `.trellis/.runtime/fernflow/`）以 best-effort 方式按月记录脱敏后的全量 `task.py` 调用事件，自动受 `.gitignore` 忽略不入库、写入失败不中断主命令、未初始化目录不创建 `.runtime/`，且不落盘自由正文或凭据。
+  - 新增 `task stats [--days 90] [--scope SCOPE] [--repo REPO] [--host HOST] [--format json|text|md]`：从原始事件确定性全量重算 4 类核心统计（Spec 召回热度/僵尸榜/零命中目录/高 token 消耗榜、Spec 健康趋势/易碎榜、上下文截断信号、命令/错误/宿主/验证/任务流转摩擦），默认输出带 `schema_version: 1` 的 JSON 契约供外部工作台消费，且 `task stats` 自身不记入事件日志。
+  - 支持 `task stats --events [--action ...] [--limit N]` 下钻翻阅脱敏原始事件，以及 `task stats --prune [--days N] [--apply]` 按月预览并清理过期日志。
+  - 新增可选 `telemetry` 配置段（默认 `enabled: true`、`retentionDays: 0` 永久保留）。
+- **Spec 清洗与长期防腐化双轨治理**：
+  - `task spec match` 命中结果内嵌精简 `health` 健康摘要（`size_bytes`、`line_count`、`oversized`、`stale_paths_count`、`stale_paths`、`verified_status`），配合更新后的 `references/update-spec.md` 支持“先减后增”日常微清洗。
+  - `task spec audit` 新增 5 项机械检测（`oversized_docs`、`template_stubs`、`unverified_docs`、`duplicate_candidates`、`pending_archive_specs`）及 `summary.total_bytes`，当存在 `.runtime/` 调用日志时自动附带可选 `telemetry_hints`（僵尸/易碎 Spec）。
+  - `task spec archive` 支持单篇或多目标批量预览/归档，新增 `--update-index` 安全预览并原子清理 `index.md` 中独立的列表或表格链接行（跳过代码围栏，混排段落标记 `manual_review_required` 交由人工复核）。
+  - 新增可选 `spec` 配置段（默认 `maxLines: 400`、`maxBytes: 20480`、`staleDays: 180`、`maxPerDir: 20`）与独立清洗指南 `references/clean-spec.md`。
+
+### 变更
+
+- 安装与换版维护数据根 `.gitignore` 时同步补齐 `/.runtime/` 忽略规则；仅含 `.gitignore`、升级备份和 `.runtime/` 的子仓 `.fernflow/` 目录不遮蔽父仓任务库。
+
+### 升级提示
+
+- 0.x 系列不会自动跨次版本换版。从 0.3.x 升级请手动运行 `npx fern-flow@latest install` 或 `npx fern-flow@latest update`。
+
 ## [0.3.0] - 2026-12-19
 
 ### 新增
@@ -75,7 +98,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.3.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.4.0...main
+[0.4.0]: https://www.npmjs.com/package/fern-flow/v/0.4.0
 [0.3.0]: https://www.npmjs.com/package/fern-flow/v/0.3.0
 [0.2.1]: https://www.npmjs.com/package/fern-flow/v/0.2.1
 [0.2.0]: https://www.npmjs.com/package/fern-flow/v/0.2.0
