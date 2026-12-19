@@ -22,15 +22,17 @@
 ```yaml
 ---
 status: active # active | deprecated | superseded | archived
+repo: apps/portal/portal-web # 多仓可选：单仓相对路径（跨仓可用 repos 数组）
+remote: git@github.com:org/portal-web.git # 多仓可选：迁移/合并时的唯一仓库锚点
 scope:
-  - "src/api/**"
+  - "src/api/**" # 声明 repo 后可直接写仓内相对路径，无需重复拼接前缀
   - "scripts/pack.py"
 last_verified: 2026-12-17
 tags: [backend, contract]
 ---
 ```
 
-- **按范围召回**：`task spec match [--file PATH ...] [--git-diff]` 按显式路径或当前 Git 变更匹配活跃规范的 `scope`。
+- **按范围与仓库召回**：`task spec match [--file PATH ...] [--git-diff] [--repo REPO ...] [--task ID]` 支持按显式路径、当前 Git 变更、具体子仓或任务关联仓库召回活跃规范；多仓工作区中指定 `--repo` / `--task`（或在嵌套子仓内调用）时会自动读取对应子仓 `git status` 并以仓内/工作区双口径匹配 `scope`。
 - **双向复核（含淘汰检查）**：Finish 阶段复核规范时，除检查是否需要新增/修订外，同时检查本次变更是否推翻、替代或淘汰既有 Spec。
-- **只读体检**：`task spec audit [--max-per-dir 20] [--stale-days 180]` 检查 `index.md` 死链、孤儿文档、引用失效代码路径、单目录膨胀和过期核验日期；不修改任何文件。
+- **只读体检**：`task spec audit [--max-per-dir 20] [--stale-days 180] [--repo REPO] [--scope SCOPE]` 检查 `index.md` 死链、孤儿文档、引用失效代码路径（声明了唯一本地 `repo` 时自动按子仓根校验）、`drifted_repos`（声明仓库缺失或 `origin` 漂移）、单目录膨胀和过期核验日期；不修改任何文件。
 - **归档隔离**：删除或归档规范须经用户明确确认。先运行 `task spec archive <path> [--superseded-by PATH] [--reason TEXT]` 预览并核对 `index_references`，获准后加 `--apply` 移入 `spec/_archive/` 并更新 Frontmatter 状态；`task context` 默认跳过 `spec/_archive/` 及 `status: archived` 文档。归档后同步清理对应 `index.md` 链接。

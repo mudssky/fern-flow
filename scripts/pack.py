@@ -28,8 +28,8 @@ PUBLIC = {
         'implement', 'license', 'migrate-trellis', 'review', 'update-spec')),
     *(f'scripts/{name}.py' for name in (
         'archive', 'catalog', 'commits', 'config', 'context', 'distribution',
-        'engine', 'migrate', 'migrate_patch', 'migrate_plan', 'migrate_restore',
-        'relations', 'review_plan', 'spec_ops', 'storage', 'task', 'trellis_guard', 'updater', 'verify')),
+        'engine', 'migrate', 'migrate_patch', 'migrate_plan', 'migrate_restore', 'push_ops',
+        'relations', 'repos', 'review_plan', 'spec_ops', 'storage', 'task', 'trellis_guard', 'updater', 'verify')),
 }
 SENSITIVE = re.compile(
     r'\b[\w.-]+\.(?:internal|lan)\b|/(?:home|Users)/[\w.-]+/'

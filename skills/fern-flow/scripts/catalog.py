@@ -4,7 +4,14 @@ import stat
 from pathlib import Path
 
 from relations import delivered, deps, validate
+from repos import check_repo_drift, match_repo_query
 from storage import ARCHIVE_MONTH_RE, TASK_DIR_RE, check_name, is_link, read_task
+
+
+def task_repos(record: dict) -> list[dict[str, str | None]]:
+    """返回任务元数据中的具体 Git 仓库列表（无记录时为空列表）。"""
+    raw = record.get('meta', {}).get('fernflow', {}).get('repos', [])
+    return [dict(item) for item in raw] if isinstance(raw, list) else []
 
 
 def _slug(name: str) -> str | None:
@@ -120,18 +127,31 @@ class Catalog:
         children = record['children']
         done = sum(k in self.records and delivered(self.records[k]) for k in children)
         return {'dir': name, 'title': record['title'], 'status': record['status'],
+                'scope': record.get('scope'), 'repos': task_repos(record),
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),
                 'resolution': record.get('meta', {}).get('fernflow', {}).get('resolution')}
 
-    def listing(self, history: bool, tree: bool, pending_archive: bool = False) -> list[dict]:
-        """可按树形顺序附带深度，异常关系不会造成无限遍历或隐藏孤儿。"""
+    def listing(self, history: bool, tree: bool, pending_archive: bool = False,
+                *, scope: str | None = None, repo: str | None = None) -> list[dict]:
+        """可按树形顺序附带深度，支持按 scope 与具体 Git 仓库筛选。"""
         if history:
             self.load_history()
         keys = self.archived & self.records.keys() if history else self.records.keys() - self.archived
         if pending_archive:
             keys = {k for k in keys if k not in self.archived and delivered(self.records[k])}
+        if scope is not None:
+            want = scope.strip()
+            if want.casefold() == 'unscoped':
+                keys = {k for k in keys if not self.records[k].get('scope')}
+            else:
+                keys = {k for k in keys if self.records[k].get('scope') == want}
+        if repo is not None:
+            keys = {
+                k for k in keys
+                if any(match_repo_query(entry, repo) for entry in task_repos(self.records[k]))
+            }
         if not tree:
             return [self.summary(k) for k in sorted(keys)]
         roots = sorted(k for k in keys if self.records[k]['parent'] not in keys)
@@ -146,9 +166,24 @@ class Catalog:
             pending.extend((k, depth + 1) for k in reversed(self.records[name]['children']))
         return result
 
-    def verify(self, query: str | None) -> dict:
-        """验证指定任务或全部活跃任务的关系，不声明业务验收结果。"""
+    def verify(self, query: str | None, *, cfg=None) -> dict:
+        """验证指定任务或全部活跃任务的关系、作用域白名单及仓库漂移情况。"""
         keys = [self.select(query)] if query else sorted(self.records.keys() - self.archived)
+        warnings: list[str] = []
+        ws = cfg.workspace if cfg is not None else {}
+        configured_scopes = ws.get('scopes', {}) if isinstance(ws, dict) else {}
+        require_scope = bool(ws.get('requireScope', False)) if isinstance(ws, dict) else False
         for name in keys:
             validate(self.records, name)
-        return {'valid': True, 'checked': keys}
+            record = self.records[name]
+            task_scope = record.get('scope')
+            if task_scope and configured_scopes and task_scope not in configured_scopes:
+                raise ValueError(f'任务 {name} 的 scope 未在 workspace.scopes 中定义：{task_scope}')
+            if not task_scope and require_scope:
+                warnings.append(f'任务 {name} 未设置 scope（workspace.requireScope 已开启）')
+            if cfg is not None:
+                for entry in task_repos(record):
+                    drift = check_repo_drift(cfg.project, entry)
+                    if drift:
+                        warnings.append(f'任务 {name}：{drift}')
+        return {'valid': True, 'checked': keys, 'warnings': warnings}

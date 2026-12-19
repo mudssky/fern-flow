@@ -6,7 +6,15 @@ from pathlib import Path
 
 from catalog import Catalog
 from config import Config
-from spec_ops import is_archived_dir, read_spec_status
+from repos import glob_match, matched_scopes_for_repos
+from spec_ops import (
+    _safe_walk,
+    extract_spec_repos,
+    is_archived_dir,
+    parse_frontmatter,
+    read_spec_status,
+    spec_repos_match,
+)
 from storage import is_link, step_fence
 
 
@@ -152,6 +160,72 @@ def _references(folder: Path, warnings: list[str], *, indexes: bool, limit: int 
     return result
 
 
+def _scoped_spec_references(cfg: Config, task: dict, warnings: list[str], *, limit: int | None) -> list[str]:
+    """按任务 scope 与具体 Git 仓库精准召回相关 Spec 索引；未标注时回退全仓扫描。"""
+    task_scope = task.get('scope')
+    task_repo_list = task.get('repos') or []
+    if not task_scope and not task_repo_list:
+        return _references(cfg.spec, warnings, indexes=True, limit=limit)
+
+    ws = cfg.workspace if isinstance(cfg.workspace, dict) else {}
+    shared_dirs = ws.get('sharedSpec', []) if isinstance(ws.get('sharedSpec'), list) else []
+    scopes_cfg = ws.get('scopes', {}) if isinstance(ws.get('scopes'), dict) else {}
+    has_ws_routing = bool(shared_dirs or scopes_cfg)
+
+    selected: list[str] = []
+    seen_dirs: set[Path] = set()
+
+    def scan_dir(rel: str) -> None:
+        target = cfg.spec / rel
+        if target in seen_dirs:
+            return
+        seen_dirs.add(target)
+        if stat.S_ISDIR(_kind(target, warnings)):
+            selected.extend(_references(target, warnings, indexes=True, limit=None))
+
+    for rel in shared_dirs:
+        scan_dir(str(rel))
+
+    scope_names: set[str] = set()
+    if isinstance(task_scope, str) and task_scope.strip():
+        scope_names.add(task_scope.strip())
+    scope_names.update(matched_scopes_for_repos(ws, task_repo_list))
+
+    for sname in sorted(scope_names):
+        if sname in scopes_cfg and isinstance(scopes_cfg[sname], dict):
+            for rel in scopes_cfg[sname].get('spec', []):
+                scan_dir(str(rel))
+        elif stat.S_ISDIR(_kind(cfg.spec / sname, warnings)):
+            scan_dir(sname)
+
+    if task_repo_list and stat.S_ISDIR(_kind(cfg.spec, warnings)):
+        probes = [f"{entry['path']}/__probe__" for entry in task_repo_list if entry.get('path')]
+        for doc in _safe_walk(cfg.spec, warnings, include_archived=False):
+            if doc.name == 'index.md':
+                continue
+            try:
+                text = doc.read_text(encoding='utf-8-sig')
+            except (OSError, UnicodeError):
+                continue
+            meta, _, _ = parse_frontmatter(text)
+            if meta.get('status', 'active') != 'active':
+                continue
+            spec_repos = extract_spec_repos(meta)
+            if spec_repos:
+                if any(spec_repos_match(spec_repos, entry) for entry in task_repo_list):
+                    selected.append(str(doc))
+            else:
+                globs = meta.get('scope')
+                if isinstance(globs, list) and globs and probes:
+                    if any(glob_match(probe, str(pat)) for probe in probes for pat in globs):
+                        selected.append(str(doc))
+
+    deduped = list(dict.fromkeys(selected))
+    if deduped or has_ws_routing:
+        return deduped
+    return _references(cfg.spec, warnings, indexes=True, limit=limit)
+
+
 def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, level: str,
                   extra_warnings: list[str] | None = None) -> dict:
     """按完整目录名、阶段及级别返回只读上下文；未指定阶段时使用任务状态。"""
@@ -225,7 +299,7 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
                 references.append(str(path))
         limit = 10 if level == 'standard' else None
         references.extend(_references(folder / 'research', warnings, indexes=False, limit=limit))
-        references.extend(_references(cfg.spec, warnings, indexes=True, limit=limit))
+        references.extend(_scoped_spec_references(cfg, task, warnings, limit=limit))
     payload = {'task': task, 'phase': phase, 'level': level, 'path': str(folder),
                'documents': body, 'parents': parents, 'dependencies': dependencies,
                'references': sorted(set(references)), 'warnings': warnings}

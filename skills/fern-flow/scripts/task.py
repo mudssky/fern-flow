@@ -34,8 +34,21 @@ def parser() -> argparse.ArgumentParser:
     override.add_argument('--commit', dest='override', action='store_true', default=None)
     override.add_argument('--no-commit', dest='override', action='store_false')
     commit.add_argument('--apply', action='store_true', help='按生效策略执行本地提交')
+    push = sub('push', help='按分支推送策略评估并安全推送当前分支（命中受保护分支或关闭策略时仅返回指引）')
+    push.add_argument('--repo', help='多仓场景下显式指定要推送的子仓路径（默认当前项目根）')
+    push.add_argument('--remote', help='单次覆盖目标远端名称（默认读取 push.remote）')
+    push.add_argument('--dry-run', action='store_true', help='仅预览判定结果与推送命令，不执行推送')
+    push_override = push.add_mutually_exclusive_group()
+    push_override.add_argument('--push', dest='push_override', action='store_true', default=None,
+                               help='用户本次显式授权推送，允许覆盖 off 或受保护分支限制（仍禁止强推）')
+    push_override.add_argument('--no-push', dest='push_override', action='store_false',
+                               help='单次关闭推送，仅返回 disabled')
     listing = sub('list', help='查看任务，不读取正文')
     listing.add_argument('--tree', action='store_true')
+    listing.add_argument('--scope', help='按任务 scope 筛选（支持 unscoped 查看未归类任务）')
+    repo_filter = listing.add_mutually_exclusive_group()
+    repo_filter.add_argument('--repo', help='按具体 Git 仓库筛选（相对路径、仓名或远端地址）')
+    repo_filter.add_argument('--here', action='store_true', help='按当前工作目录所在的嵌套子仓筛选')
     scope = listing.add_mutually_exclusive_group()
     scope.add_argument('--archived', action='store_true')
     scope.add_argument('--pending-archive', action='store_true', help='仅看已正常完成、尚未归档的任务')
@@ -54,6 +67,8 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument('--description', '-d', required=True)
     create.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'], default='P2')
     create.add_argument('--creator', default='fernflow')
+    create.add_argument('--scope', help='可选的项目或仓库集合标识')
+    create.add_argument('--repo', action='append', default=[], help='关联的具体 Git 仓库（子仓路径或远端地址，可重复）')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
     link = sub('link', help='重挂或替换前置依赖')
@@ -69,6 +84,12 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument('--title')
     update.add_argument('--description', '-d')
     update.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'])
+    update_scope = update.add_mutually_exclusive_group()
+    update_scope.add_argument('--scope', help='设置任务所属项目或仓库集合标识')
+    update_scope.add_argument('--clear-scope', action='store_true', help='清除任务 scope')
+    update_repos = update.add_mutually_exclusive_group()
+    update_repos.add_argument('--repo', action='append', default=[], help='替换任务关联的具体 Git 仓库列表，可重复')
+    update_repos.add_argument('--clear-repos', action='store_true', help='清除任务关联的仓库列表')
     update.add_argument('--status', choices=['planning', 'in_progress', 'completed'])
     update.add_argument('--verified', action='store_true', help='仅在完成实际验收后提供')
     update.add_argument('--waive-verify', help='用户显式授权豁免验证门禁时的原因说明')
@@ -103,13 +124,17 @@ def parser() -> argparse.ArgumentParser:
     spec = sub('spec', help='Spec 生命周期治理：按范围召回、只读体检与归档')
     spec_cmds = spec.add_subparsers(dest='spec_action', required=True)
     spec_match = spec_cmds.add_parser('match', allow_abbrev=False,
-                                      help='按文件路径或当前 git diff 匹配活跃 Spec 的 scope')
-    spec_match.add_argument('--file', action='append', default=[], help='相对项目根的文件路径，可重复')
+                                      help='按文件路径、子仓/任务或 git diff 匹配活跃 Spec')
+    spec_match.add_argument('--file', action='append', default=[], help='相对项目根或子仓的文件路径，可重复')
     spec_match.add_argument('--git-diff', action='store_true', help='合并当前 Git 变更文件进行匹配')
+    spec_match.add_argument('--repo', action='append', default=[], help='按具体 Git 仓库筛选并扫描子仓 diff，可重复')
+    spec_match.add_argument('--task', help='按指定任务关联的仓库列表筛选并扫描子仓 diff')
     spec_audit = spec_cmds.add_parser('audit', allow_abbrev=False,
-                                      help='只读体检 Spec 目录（死链、孤儿、失效路径、陈旧核验）')
+                                      help='只读体检 Spec 目录（死链、孤儿、失效路径、仓库漂移、陈旧核验）')
     spec_audit.add_argument('--max-per-dir', type=int, default=20, help='单目录规范数阈值，默认 20')
     spec_audit.add_argument('--stale-days', type=int, default=180, help='last_verified 过期天数阈值，默认 180')
+    spec_audit.add_argument('--repo', help='仅体检归属指定 Git 仓库的规范')
+    spec_audit.add_argument('--scope', help='仅体检指定 scope 目录下的规范')
     spec_archive = spec_cmds.add_parser('archive', allow_abbrev=False,
                                         help='预览或归档单篇规范至 spec/_archive/')
     spec_archive.add_argument('target', help='规范相对路径（相对 spec 目录或项目根）')
@@ -135,9 +160,11 @@ def execute(args: argparse.Namespace):
     if args.action == 'spec':
         from spec_ops import archive_spec, audit_specs, match_specs
         if args.spec_action == 'match':
-            return match_specs(cfg, files=args.file, git_diff=args.git_diff)
+            return match_specs(cfg, files=args.file, git_diff=args.git_diff,
+                               repos=args.repo, task_name=args.task)
         if args.spec_action == 'audit':
-            return audit_specs(cfg, max_per_dir=args.max_per_dir, stale_days=args.stale_days)
+            return audit_specs(cfg, max_per_dir=args.max_per_dir, stale_days=args.stale_days,
+                               repo=args.repo, scope=args.scope)
         return archive_spec(cfg, args.target, superseded_by=args.superseded_by,
                             reason=args.reason, apply=args.apply)
     if args.action != 'context':
@@ -146,6 +173,10 @@ def execute(args: argparse.Namespace):
     if args.action == 'commit':
         from commits import commit
         return commit(cfg, args)
+    if args.action == 'push':
+        from push_ops import run_push
+        return run_push(cfg, repo=args.repo, remote=args.remote,
+                        dry_run=args.dry_run, override=args.push_override)
     if args.action == 'verify':
         from verify import run_verify, run_verify_ci
         if args.ci:
@@ -169,12 +200,20 @@ def execute(args: argparse.Namespace):
     from catalog import Catalog
     db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'))
     if args.action == 'list':
-        rows = db.listing(args.archived, args.tree, args.pending_archive)
+        repo_query = args.repo
+        if args.here:
+            from repos import detect_cwd_repo
+            detected = detect_cwd_repo(cfg.project, Path.cwd())
+            if detected is None:
+                raise ValueError('当前目录不在父仓下的嵌套 Git 子仓内，无法使用 --here')
+            repo_query = detected['path'] or detected['remote']
+        rows = db.listing(args.archived, args.tree, args.pending_archive,
+                          scope=args.scope, repo=repo_query)
         for error in db.errors.values():
             print(f'FernFlow: 列表不完整，{error}', file=sys.stderr)
         return rows
     if args.action == 'validate':
-        return db.verify(args.name)
+        return db.verify(args.name, cfg=cfg)
     if args.action == 'plan':
         from review_plan import compute_parallel_batches
         return compute_parallel_batches(cfg, db, parent=args.parent,

@@ -52,6 +52,26 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `updateSpec` 仅支持 `ask` / `auto`，用于控制有候选时的[写入策略](update-spec.md)；只对 `collaborative`、`autonomous` 有效，`archive` 不接受此字段。例：让全自主也先确认只需设置 `{"autonomous":{"updateSpec":"ask"}}`。
 - 组内未知字段或非法值报错。本机、共享、用户、默认逐字段取值，`task config current` 在 `sources` 以 `autonomous.updateSpec` 等标明来源。配置不能切换模式或扩大授权，本次明确要求优先。
 
+## 分支推送策略（`push`）
+
+控制提交完成后的远端推送边界，由 `task push` 确定性判定并执行安全普通推送（可省略的默认值）：
+
+```json
+{
+  "push": {
+    "mode": "feature-only",
+    "protectedBranches": ["main", "master"],
+    "remote": "origin",
+    "setUpstream": true
+  }
+}
+```
+
+- `push.mode`：支持 `feature-only`（默认）/ `off` / `all`。默认 `feature-only` 允许个人/需求分支在调用 `task push` 时直接安全推送，并自动拦截主分支、受保护分支、`<remote>/HEAD` 指向的远端默认分支及 detached HEAD。
+- `push.protectedBranches`：受保护分支名称或 glob 数组（如 `["main", "master", "release/*"]`）。即使未列入此数组，`<remote>/HEAD` 指向的默认分支也会自动受保护。
+- `push.remote`：默认推送远端名（默认 `origin`）；`push.setUpstream`：首次推送新分支时是否自动加 `-u`（默认 `true`）。
+- **安全红线**：任何模式下均只执行普通 fast-forward 推送，严禁自动 `--force`、`--tags` 或删除远端分支；详见 [Commits](commits.md#分支推送与远程操作授权)。
+
 ## 验证与 CI 门禁（`verify`）
 
 未配置 `verify` 时保持完全兼容，不阻断既有流程。按需声明本地验证命令与推送/PR/Tag 后的远端 CI 策略：
@@ -106,6 +126,29 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `execution.subagent`：`off` / `prefer`（默认）/ `required`。决定审查和 `task plan` 优先派发子代理还是在当前会话降级。
 - `review.mode`：`off`（默认）/ `self` / `independent`；可配合 `minChangedFiles`（正整数）和 `paths`（glob 数组）声明触发条件，二者均省略且 `mode != "off"` 时默认触发。
 - `stageHooks`：键仅限 `brainstorm` / `implement` / `review` / `finish`，每条至少含 `skill` 或 `checklist`，可选 `when`（glob 数组，省略时无条件命中）、`note`、`required`。详情见 [Review](review.md)。
+
+## 多仓工作区与作用域路由（`workspace`）
+
+单仓项目与独立子仓无需配置此段即可正常使用（直接通过 `task create --repo <子仓路径或远端URL>` 绑定具体 Git 仓库即可）。当统一父仓同时管理多个业务域与大量子仓、需要把多个仓库归为集合并按作用域裁剪 Spec 时，可按需声明 `workspace`：
+
+```json
+{
+  "workspace": {
+    "requireScope": false,
+    "sharedSpec": ["shared"],
+    "scopes": {
+      "ai": { "spec": ["ai"], "repos": ["apps/ai/*"] },
+      "portal": { "spec": ["portal"], "repos": ["apps/portal/*"] },
+      "workspace": { "spec": ["shared"], "repos": [] }
+    }
+  }
+}
+```
+
+- `workspace.requireScope`：布尔值，默认 `false`。开启后新任务必须显式指定 `--scope` 或能由 `--repo` 唯一推导；存量未标任务在 `task validate` 中以告警提示，不阻断迁移。
+- `workspace.sharedSpec`：相对 `spec` 根的通用规范目录数组（如 `["shared"]`），每次 `task context` 均会附带。
+- `workspace.scopes.<name>`：声明可选的仓库集合 / 业务域映射；`spec` 为相对 `spec` 根的子目录数组，`repos` 为项目内子仓路径/glob 或 Git 远端地址数组。配置非空时作为 `scope` 白名单，并在 `task create` 传入 `--repo` 或在嵌套子仓目录自动推断出仓库且唯一命中某集合时自动填充 `scope`。
+- **任务与仓库绑定**：`task create` / `update` 支持 `--repo <子仓路径或远端URL>`（自动向上定位具体 Git 仓库根并抓取脱敏 `origin`，拒绝非 Git 普通目录）与可选 `--scope`；`task list` 支持 `--scope <name|unscoped>`、`--repo <路径|仓名|远端>` 与 `--here`；`task validate` 会检出非法 `scope` 并告警本地缺失或远端漂移的仓库。
 
 ## 一次配置
 

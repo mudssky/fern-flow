@@ -135,3 +135,82 @@ class SpecGovernanceTests(Project):
         link = self.repo / '.fernflow/spec/backend/link.md'
         link.symlink_to(outside)
         self.invoke('spec', 'archive', 'backend/link.md', ok=False)
+
+    def test_multi_repo_spec_frontmatter_match_and_audit_drift(self):
+        # 构造父仓 + 两个嵌套子仓
+        self._init_git()
+        portal = self.repo / 'apps/portal/portal-web'
+        portal.mkdir(parents=True)
+        subprocess.run(['git', 'init'], cwd=portal, env=self.env, check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=portal, env=self.env, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=portal, env=self.env, check=True)
+        subprocess.run(['git', 'remote', 'add', 'origin', 'git@github.com:org/portal-web.git'],
+                       cwd=portal, env=self.env, check=True, capture_output=True)
+
+        # 父仓 .gitignore 屏蔽 apps/，模拟真实多仓工作区
+        self._write('.gitignore', 'apps/\n')
+        self._write('apps/portal/portal-web/src/api/users.py', 'def list_users(): pass\n')
+
+        self._write('.fernflow/spec/portal/index.md', '- [API](./api.md)\n- [General](./general.md)\n')
+        self._write('.fernflow/spec/portal/api.md', (
+            '---\n'
+            'status: active\n'
+            'repo: apps/portal/portal-web\n'
+            'remote: git@github.com:org/portal-web.git\n'
+            'scope:\n'
+            '  - "src/api/**"\n'
+            'last_verified: 2026-12-19\n'
+            '---\n'
+            '有效子仓代码 `src/api/users.py` 与缺失子仓代码 `src/api/missing.py`。\n'
+        ))
+        self._write('.fernflow/spec/portal/general.md', (
+            '---\n'
+            'status: active\n'
+            'repo: apps/portal/portal-web\n'
+            'remote: git@github.com:org/portal-web.git\n'
+            '---\n'
+            '# Portal General\n'
+        ))
+        self._write('.fernflow/spec/billing/index.md', '- [Rule](./rule.md)\n')
+        self._write('.fernflow/spec/billing/rule.md', (
+            '---\n'
+            'status: active\n'
+            'repo: apps/billing/billing-api\n'
+            'remote: git@github.com:org/billing-api.git\n'
+            'scope: ["src/**"]\n'
+            '---\n'
+            '# Billing Rule\n'
+        ))
+
+        # 绑定子仓的任务：通过 --task 自动读取子仓 git diff，命中仓内相对路径 scope
+        created = self.invoke('create', '门户接口开发', '--slug', 'portal-api',
+                              '-d', '测试子仓 spec match', '--repo', 'apps/portal/portal-web')
+        matched = self.invoke('spec', 'match', '--task', created['dir'])
+        rels = {item['rel']: item for item in matched['matched']}
+        self.assertIn('portal/api.md', rels)
+        self.assertEqual(rels['portal/api.md']['matched_by'], 'repo+scope')
+        self.assertIn('apps/portal/portal-web/src/api/users.py', rels['portal/api.md']['matched_files'])
+        self.assertIn('portal/general.md', rels)
+        self.assertNotIn('billing/rule.md', rels)
+
+        # 未 clone 仓库也可通过规范化 remote 精确召回归属规范
+        by_remote = self.invoke('spec', 'match', '--repo', 'https://github.com/org/billing-api.git')
+        self.assertEqual([m['rel'] for m in by_remote['matched']], ['billing/rule.md'])
+
+        # audit 能按子仓根检验 `src/api/users.py`（不误报）并检出 `src/api/missing.py`，同时检出缺失子仓漂移
+        audit_all = self.invoke('spec', 'audit')
+        self.assertEqual(audit_all['stale_paths'], [{'path': 'portal/api.md', 'missing_refs': ['src/api/missing.py']}])
+        self.assertEqual([d['path'] for d in audit_all['drifted_repos']], ['billing/rule.md'])
+
+        # audit --repo 仅局部体检目标仓库
+        audit_portal = self.invoke('spec', 'audit', '--repo', 'apps/portal/portal-web')
+        self.assertEqual(audit_portal['drifted_repos'], [])
+        self.assertEqual(audit_portal['summary']['active'], 2)
+
+        # 归档单篇多仓规范时应保留 repo 与 remote frontmatter 字段
+        done = self.invoke('spec', 'archive', 'portal/general.md', '--reason', '合并', '--apply')
+        self.assertEqual(done['status'], 'archived')
+        archived_text = (self.repo / '.fernflow/spec/_archive/portal/general.md').read_text(encoding='utf-8')
+        self.assertIn('repo: apps/portal/portal-web', archived_text)
+        self.assertIn('remote: "git@github.com:org/portal-web.git"', archived_text)
+

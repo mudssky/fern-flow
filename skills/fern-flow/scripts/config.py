@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from repos import is_remote_url, validate_repo_relpath, validate_scope_name
 from storage import UPGRADE_BACKUP_PREFIX, is_link, load_strict_json
 
 
@@ -26,6 +27,14 @@ _REVIEW_MODES = ("off", "self", "independent")
 _HOOK_STAGES = ("brainstorm", "implement", "review", "finish")
 _EXECUTION_DEFAULTS = {"subagent": "prefer"}
 _REVIEW_DEFAULTS = {"mode": "off", "minChangedFiles": None, "paths": []}
+_WORKSPACE_DEFAULTS = {"requireScope": False, "sharedSpec": [], "scopes": {}}
+_PUSH_MODES = ("off", "feature-only", "all")
+_PUSH_DEFAULTS = {
+    "mode": "feature-only",
+    "protectedBranches": ["main", "master"],
+    "remote": "origin",
+    "setUpstream": True,
+}
 _VERIFY_CI_DEFAULTS = {
     "mode": "off",
     "provider": "auto",
@@ -58,6 +67,8 @@ class Config:
     execution: dict[str, object]
     review: dict[str, object]
     stage_hooks: dict[str, list[dict[str, object]]]
+    workspace: dict[str, object]
+    push: dict[str, object]
     sources: dict[str, str]
     warnings: list[str]
 
@@ -205,6 +216,32 @@ def _parse_stage_hook(stage: str, raw: object, source: str) -> dict[str, object]
     return entry
 
 
+def _parse_workspace_scope(name: str, raw: object, source: str) -> dict[str, list[str]]:
+    validate_scope_name(name, field=f"{source} 的 workspace.scopes 名称")
+    allowed = {"spec", "repos"}
+    if not isinstance(raw, dict) or raw.keys() - allowed:
+        raise ValueError(f"{source} 的 workspace.scopes.{name} 必须是仅支持 {', '.join(sorted(allowed))} 的 JSON 对象")
+    parsed: dict[str, list[str]] = {"spec": [], "repos": []}
+    for key in ("spec", "repos"):
+        if key not in raw:
+            continue
+        items = raw[key]
+        if not isinstance(items, list) or any(not isinstance(item, str) or not item.strip() for item in items):
+            raise ValueError(f"{source} 的 workspace.scopes.{name}.{key} 必须是非空字符串数组")
+        if key == "spec":
+            parsed[key] = [validate_repo_relpath(item, allow_dot=False) for item in items]
+        else:
+            norm_repos = []
+            for item in items:
+                val = item.strip()
+                if is_remote_url(val):
+                    norm_repos.append(val)
+                else:
+                    norm_repos.append(validate_repo_relpath(val, allow_dot=True))
+            parsed[key] = norm_repos
+    return parsed
+
+
 def _read(path: Path, warnings: list[str]) -> dict[str, object]:
     try:
         data = load_strict_json(path.read_text(encoding="utf-8-sig"))
@@ -216,7 +253,7 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
         raise ValueError(f"不支持的配置版本：{path}")
     paths = data.get("paths", {})
     known_top = {"version", "root", "language", "trellis", "paths", "verify",
-                 "execution", "review", "stageHooks", *COMMIT_GROUPS}
+                 "execution", "review", "stageHooks", "workspace", "push", *COMMIT_GROUPS}
     unknown = data.keys() - known_top
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
@@ -271,6 +308,28 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
             if not isinstance(stage_items, list):
                 raise ValueError(f"{path} 的 stageHooks.{stage_name} 必须是数组")
             values[f"stageHooks.{stage_name}"] = stage_items
+    if "workspace" in data:
+        ws = data["workspace"]
+        allowed_ws = set(_WORKSPACE_DEFAULTS)
+        if not isinstance(ws, dict) or ws.keys() - allowed_ws:
+            raise ValueError(f"{path} 的 workspace 必须是仅支持 {', '.join(sorted(allowed_ws))} 的 JSON 对象")
+        if "requireScope" in ws:
+            values["workspace.requireScope"] = ws["requireScope"]
+        if "sharedSpec" in ws:
+            values["workspace.sharedSpec"] = ws["sharedSpec"]
+        if "scopes" in ws:
+            scopes = ws["scopes"]
+            if not isinstance(scopes, dict):
+                raise ValueError(f"{path} 的 workspace.scopes 必须是 JSON 对象")
+            for scope_name, scope_spec in scopes.items():
+                values[f"workspace.scopes.{scope_name}"] = scope_spec
+    if "push" in data:
+        push = data["push"]
+        allowed_push = set(_PUSH_DEFAULTS)
+        if not isinstance(push, dict) or push.keys() - allowed_push:
+            raise ValueError(f"{path} 的 push 必须是仅支持 {', '.join(sorted(allowed_push))} 的 JSON 对象")
+        for push_key, push_val in push.items():
+            values[f"push.{push_key}"] = push_val
     return values
 
 
@@ -300,6 +359,9 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     review_cfg: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
                                      for k, v in _REVIEW_DEFAULTS.items()}
     stage_hooks: dict[str, list[dict[str, object]]] = {stage: [] for stage in _HOOK_STAGES}
+    workspace_cfg: dict[str, object] = {"requireScope": False, "sharedSpec": [], "scopes": {}}
+    push_cfg: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
+                                   for k, v in _PUSH_DEFAULTS.items()}
     sources.update({f"{group}.commit": "default" for group in commits})
     sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
     sources["verify.gate"] = "default"
@@ -307,6 +369,9 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     sources.update({f"execution.{key}": "default" for key in execution_cfg})
     sources.update({f"review.{key}": "default" for key in review_cfg})
     sources.update({f"stageHooks.{stage}": "default" for stage in _HOOK_STAGES})
+    sources["workspace.requireScope"] = "default"
+    sources["workspace.sharedSpec"] = "default"
+    sources.update({f"push.{key}": "default" for key in push_cfg})
 
     def apply(fields: dict, source: str) -> None:
         nonlocal verify_gate
@@ -371,6 +436,36 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             elif key.startswith("stageHooks."):
                 stage_name = key.removeprefix("stageHooks.")
                 stage_hooks[stage_name] = [_parse_stage_hook(stage_name, item, source) for item in value]
+            elif key == "workspace.requireScope":
+                if not isinstance(value, bool):
+                    raise ValueError(f"{source} 的 workspace.requireScope 必须是布尔值")
+                workspace_cfg["requireScope"] = value
+            elif key == "workspace.sharedSpec":
+                if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
+                    raise ValueError(f"{source} 的 workspace.sharedSpec 必须是非空字符串数组")
+                workspace_cfg["sharedSpec"] = [validate_repo_relpath(p, allow_dot=False) for p in value]
+            elif key.startswith("workspace.scopes."):
+                scope_name = key.removeprefix("workspace.scopes.")
+                workspace_cfg["scopes"][scope_name] = _parse_workspace_scope(scope_name, value, source)  # type: ignore[index]
+            elif key.startswith("push."):
+                push_key = key.removeprefix("push.")
+                if push_key == "mode" and value not in _PUSH_MODES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_PUSH_MODES)} 之一")
+                elif push_key == "protectedBranches":
+                    if (not isinstance(value, list)
+                            or any(not isinstance(b, str) or not b.strip() for b in value)):
+                        raise ValueError(f"{source} 的 {key} 必须是非空字符串数组")
+                    value = [b.strip() for b in value]
+                elif push_key == "remote":
+                    if (not isinstance(value, str) or not value.strip()
+                            or any(ch.isspace() for ch in value.strip())
+                            or value.strip().startswith("-")):
+                        raise ValueError(f"{source} 的 {key} 必须是有效的远端名称")
+                    value = value.strip()
+                elif push_key == "setUpstream":
+                    if not isinstance(value, bool):
+                        raise ValueError(f"{source} 的 {key} 必须是布尔值")
+                push_cfg[push_key] = value
             else:
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{source} 的 {key} 必须是非空字符串")
@@ -448,4 +543,4 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     }
     return Config(project, dirs["root"], tasks, spec, policy, values["language"],
                   commits, update_spec, verify_cfg, execution_cfg, review_cfg,
-                  stage_hooks, sources, warnings)
+                  stage_hooks, workspace_cfg, push_cfg, sources, warnings)
