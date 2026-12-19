@@ -4,9 +4,24 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### 新增
 
+- **多仓具体 Git 仓库绑定与可选 `scope` 集合**：
+  - `task create` / `update` 支持 `--repo <子仓路径或远端 URL>`（自动定位子仓 Git 根、抓取并脱敏 `origin` 远端，拒绝非 Git 普通目录）与可选 `--scope`；在嵌套子仓目录建项时自动推断当前子仓，命中唯一 `workspace.scopes` 集合时自动填充 `scope`。
+  - `task list` 支持 `--repo`（路径、仓名或跨协议规范化远端等价匹配）、`--scope`（含 `unscoped`）与 `--here`；`task validate` 校验白名单并在 `warnings` 报告本地缺失路径或远端漂移。
+  - 新增可选 `workspace` 配置块（`requireScope`、`sharedSpec`、`scopes`），`task context` 按 `sharedSpec` + `scope`/集合目录 + 命中任务 `repos` 的规范精准召回，不再受全仓 `limit=10` 截断。
+- **多仓 Spec 归属定位与体检增强**：
+  - Spec Frontmatter 支持 `repo`、`repos`、`remote`；`task spec match` 支持 `--repo` 与 `--task` 读取子仓 `git status` 并双口径匹配 `scope`；`task spec audit` 支持按归属子仓校验代码路径、检测 `drifted_repos` 及 `--repo` / `--scope` 局部体检。
+- **可配置分支推送策略与一键 `task push`**：
+  - 新增 `push` 配置段（默认 `mode: "feature-only"`、`protectedBranches: ["main", "master"]`、`remote: "origin"`、`setUpstream: true`），自动识别 `<remote>/HEAD` 远端默认分支纳入保护。
+  - 新增 `task push [--repo PATH] [--remote NAME] [--dry-run] [--push | --no-push]`：需求分支命中允许规则直接安全推送（首次自动 `-u`）；受保护分支、默认分支、detached HEAD 或 `mode: "off"` 拦截并返回结构化 `next_action` 指引，严禁自动强推、推标签或删远端分支。
 - 提供稳定版更新日志、离线包校验步骤和原生 Skills CLI 安装说明。
+
+### 升级提示
+
+- 0.x 系列不会自动跨次版本换版。从 0.2.x 升级请手动运行 `npx fern-flow@latest install` 或 `npx fern-flow@latest update`。
 
 ## [0.2.1] - 2026-12-17
 
@@ -60,7 +75,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.2.1...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.3.0...main
+[0.3.0]: https://www.npmjs.com/package/fern-flow/v/0.3.0
 [0.2.1]: https://www.npmjs.com/package/fern-flow/v/0.2.1
 [0.2.0]: https://www.npmjs.com/package/fern-flow/v/0.2.0
 [0.1.3]: https://www.npmjs.com/package/fern-flow/v/0.1.3
