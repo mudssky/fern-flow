@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
@@ -30,6 +31,13 @@ _LINK_RE = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
 _CODE_PATH_RE = re.compile(r'`([A-Za-z0-9._-]+/[A-Za-z0-9._/@-]+)`')
 _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _WILDCARD_CHARS = set('*?<>[]{}$~')
+_PLACEHOLDER_RE = re.compile(
+    r'(?:\bTODO\b|\bTBD\b|\[fill\s+in\]|\[待补充\]|\[占位\]|<!--\s*template\s*-->|<placeholder>)',
+    re.I,
+)
+_H1_RE = re.compile(r'^#\s+(.+?)\s*$', re.M)
+_TOKEN_RE = re.compile(r'[A-Za-z0-9_]+|[一-鿿]')
+_LIST_OR_TABLE_LINE_RE = re.compile(r'^\s*(?:[-*+]|\d+\.)\s+|^\s*\|.*\|\s*$')
 
 
 def _unquote(value: str) -> str:
@@ -367,8 +375,15 @@ def _scope_hits(candidates: list[str], scopes: list[object], repo_prefixes: list
 
 
 def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool = False,
-                repos: list[str] | None = None, task_name: str | None = None) -> dict:
-    """按文件列表、子仓或任务 git diff 与仓库归属匹配活跃 Spec。"""
+                repos: list[str] | None = None, task_name: str | None = None,
+                max_lines: int | None = None, max_bytes: int | None = None,
+                stale_days: int | None = None) -> dict:
+    """按文件列表、子仓或任务 git diff 与仓库归属匹配活跃 Spec，并附带命中文档健康摘要。"""
+    eff_max_lines = cfg.spec_config['maxLines'] if max_lines is None else max_lines
+    eff_max_bytes = cfg.spec_config['maxBytes'] if max_bytes is None else max_bytes
+    eff_stale_days = cfg.spec_config['staleDays'] if stale_days is None else stale_days
+    if eff_max_lines < 1 or eff_max_bytes < 1 or eff_stale_days < 1:
+        raise ValueError('max_lines、max_bytes 和 stale_days 必须为正整数')
     warnings = list(cfg.warnings)
     candidates: list[str] = []
     for raw in files or ():
@@ -419,6 +434,9 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
     docs = _safe_walk(cfg.spec, warnings, include_archived=False)
     matched = []
     fallback_indexes = []
+    today = date.today()
+    top_dirs: set[str] | None = None
+    repo_top_cache: dict[Path, set[str]] = {}
     for doc in docs:
         rel = doc.relative_to(cfg.spec).as_posix()
         if doc.name == 'index.md':
@@ -429,7 +447,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
         except (OSError, UnicodeError) as exc:
             warnings.append(f'无法读取 {doc}：{exc}')
             continue
-        meta, _, errors = parse_frontmatter(text)
+        meta, body, errors = parse_frontmatter(text)
         if errors:
             warnings.append(f'{rel} frontmatter 异常：{"；".join(errors)}')
         status = meta.get('status', 'active')
@@ -478,6 +496,13 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
                     matched_by = 'repo_prefix'
 
         if matched_by is not None:
+            if top_dirs is None:
+                top_dirs = _top_dirs(cfg.project)
+            health = _spec_health_summary(
+                cfg, text, meta, body, spec_repos,
+                today=today, max_lines=eff_max_lines, max_bytes=eff_max_bytes,
+                stale_days=eff_stale_days, top_dirs=top_dirs, repo_top_cache=repo_top_cache,
+            )
             item = {
                 'path': str(doc),
                 'rel': rel,
@@ -486,6 +511,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
                 'scope': [str(s) for s in scopes] if has_scopes else [],
                 'tags': [str(t) for t in meta.get('tags', [])] if isinstance(meta.get('tags'), list) else [],
                 'last_verified': meta.get('last_verified'),
+                'health': health,
             }
             if spec_repos:
                 item['repos'] = spec_repos
@@ -530,11 +556,209 @@ def _scope_spec_prefixes(cfg: Config, scope_name: str) -> list[str]:
     return [scope_name.strip('/')]
 
 
-def audit_specs(cfg: Config, *, max_per_dir: int = 20, stale_days: int = 180,
-                repo: str | None = None, scope: str | None = None) -> dict:
-    """只读体检 Spec 目录：检查死链、孤儿文档、失效代码路径、仓库漂移、目录膨胀与陈旧核验日期。"""
-    if max_per_dir < 1 or stale_days < 1:
-        raise ValueError('max_per_dir 和 stale_days 必须为正整数')
+def _find_stale_code_paths(
+    cfg: Config,
+    body: str,
+    spec_repos: list[dict[str, str | None]],
+    *,
+    top_dirs: set[str],
+    repo_top_cache: dict[Path, set[str]],
+) -> list[str]:
+    """校验规范正文（跳过代码围栏）中引用的代码路径是否仍存在。"""
+    local_repo_roots: list[Path] = []
+    for sr in spec_repos:
+        sr_path = sr.get('path')
+        if sr_path:
+            cand_root = cfg.project if sr_path == '.' else cfg.project / sr_path
+            if cand_root.is_dir():
+                local_repo_roots.append(cand_root)
+
+    unfocused = _strip_fences(body)
+    missing_refs: list[str] = []
+    # 当规范归属唯一本地子仓时，优先按子仓顶层目录校验仓内代码路径，同时兼容工作区相对路径。
+    check_bases: list[tuple[Path, set[str]]] = []
+    if len(local_repo_roots) == 1:
+        base_dir = local_repo_roots[0]
+        if base_dir not in repo_top_cache:
+            repo_top_cache[base_dir] = _top_dirs(base_dir)
+        check_bases.append((base_dir, repo_top_cache[base_dir]))
+    check_bases.append((cfg.project, top_dirs))
+
+    for match in _CODE_PATH_RE.finditer(unfocused):
+        candidate = match.group(1).rstrip('.,:;)')
+        if any(ch in candidate for ch in _WILDCARD_CHARS):
+            continue
+        first = candidate.split('/', 1)[0]
+        applicable = [base for base, dirs in check_bases if first in dirs]
+        if not applicable:
+            continue
+        if not any((base / candidate).exists() for base in applicable):
+            missing_refs.append(candidate)
+    return sorted(set(missing_refs))
+
+
+def _spec_health_summary(
+    cfg: Config,
+    text: str,
+    meta: dict[str, object],
+    body: str,
+    spec_repos: list[dict[str, str | None]],
+    *,
+    today: date,
+    max_lines: int,
+    max_bytes: int,
+    stale_days: int,
+    top_dirs: set[str],
+    repo_top_cache: dict[Path, set[str]],
+) -> dict[str, object]:
+    """生成供 spec match 附带的精简健康信号，仅对已命中的少量文档执行。"""
+    size_bytes = len(text.encode('utf-8'))
+    line_count = len(text.splitlines())
+    missing_refs = _find_stale_code_paths(
+        cfg, body, spec_repos, top_dirs=top_dirs, repo_top_cache=repo_top_cache,
+    )
+    verified = meta.get('last_verified')
+    age_days: int | None = None
+    if verified is None:
+        verified_status = 'missing'
+    elif isinstance(verified, str) and _DATE_RE.fullmatch(verified):
+        try:
+            age_days = (today - date.fromisoformat(verified)).days
+            verified_status = 'stale' if age_days > stale_days else 'ok'
+        except ValueError:
+            verified_status = 'invalid'
+    else:
+        verified_status = 'invalid'
+
+    summary: dict[str, object] = {
+        'size_bytes': size_bytes,
+        'line_count': line_count,
+        'oversized': line_count > max_lines or size_bytes > max_bytes,
+        'stale_paths_count': len(missing_refs),
+        'last_verified': verified if isinstance(verified, str) else None,
+        'verified_status': verified_status,
+        'status': str(meta.get('status', 'active')),
+    }
+    if age_days is not None:
+        summary['age_days'] = age_days
+    if missing_refs:
+        summary['stale_paths'] = missing_refs[:5]
+    return summary
+
+
+def _detect_template_stub(body: str) -> tuple[list[str], int]:
+    """识别空壳模板文档，返回 (命中原因列表, 有效正文字符数)，同时避免误报精炼规范。"""
+    stripped_body = _strip_fences(body)
+    has_fence = stripped_body != body
+    substantive_lines: list[str] = []
+    has_code_or_list = has_fence
+    for raw_line in stripped_body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith('#') or re.fullmatch(r'[-*_]{3,}', line):
+            continue
+        if re.fullmatch(r'<!--.*-->', line):
+            continue
+        if '`' in line or _LIST_OR_TABLE_LINE_RE.match(raw_line):
+            has_code_or_list = True
+        substantive_lines.append(line)
+
+    body_chars = sum(len(line) for line in substantive_lines)
+    reasons: list[str] = []
+    if not substantive_lines:
+        reasons.append('empty_sections')
+    placeholder_hits = _PLACEHOLDER_RE.findall(body)
+    if placeholder_hits and (body_chars < 400 or len(placeholder_hits) >= 2):
+        reasons.append('placeholder_markers')
+    if substantive_lines and body_chars < 40 and not has_code_or_list:
+        reasons.append('very_short_body')
+    return reasons, body_chars
+
+
+def _doc_fingerprint(body: str) -> tuple[str | None, str | None, set[str]]:
+    """提取纯标准库轻量文档指纹（去空白哈希、归一化一级标题、3-gram shingle 集合）。"""
+    compact = re.sub(r'\s+', '', body)
+    exact_hash = hashlib.sha256(compact.encode('utf-8')).hexdigest() if len(compact) >= 40 else None
+    h1_match = _H1_RE.search(body)
+    norm_h1: str | None = None
+    if h1_match:
+        tokens = _TOKEN_RE.findall(h1_match.group(1).lower())
+        if tokens:
+            joined = ' '.join(tokens)
+            if len(joined) >= 4:
+                norm_h1 = joined
+    plain = _strip_fences(body)
+    words = [w.lower() for w in _TOKEN_RE.findall(plain)]
+    shingles: set[str] = set()
+    if len(words) >= 15:
+        shingles = {' '.join(words[i:i + 3]) for i in range(len(words) - 2)}
+    return exact_hash, norm_h1, shingles
+
+
+def _find_duplicate_candidates(docs_info: list[dict[str, object]], *, threshold: float = 0.75) -> list[dict[str, object]]:
+    """识别跨目录完全重复、高相似度重叠或同标题重叠的活跃 Spec 候选。"""
+    candidates: list[dict[str, object]] = []
+    exact_groups: dict[str, list[str]] = {}
+    for info in docs_info:
+        eh = info['exact_hash']
+        if isinstance(eh, str):
+            exact_groups.setdefault(eh, []).append(str(info['path']))
+
+    exact_pairs: set[tuple[str, str]] = set()
+    for paths in exact_groups.values():
+        if len(paths) > 1:
+            sorted_paths = sorted(paths)
+            candidates.append({'paths': sorted_paths, 'reason': 'exact_hash', 'score': 1.0})
+            for i in range(len(sorted_paths)):
+                for j in range(i + 1, len(sorted_paths)):
+                    exact_pairs.add((sorted_paths[i], sorted_paths[j]))
+
+    n = len(docs_info)
+    for i in range(n):
+        a = docs_info[i]
+        pa = str(a['path'])
+        sa: set[str] = a['shingles']  # type: ignore[assignment]
+        ha = a['h1']
+        for j in range(i + 1, n):
+            b = docs_info[j]
+            pb = str(b['path'])
+            pair = (pa, pb) if pa < pb else (pb, pa)
+            if pair in exact_pairs:
+                continue
+            sb: set[str] = b['shingles']  # type: ignore[assignment]
+            hb = b['h1']
+            score = 0.0
+            if sa and sb:
+                union = len(sa | sb)
+                if union:
+                    score = len(sa & sb) / union
+            if score >= threshold:
+                candidates.append({'paths': list(pair), 'reason': 'high_similarity', 'score': round(score, 3)})
+            elif ha is not None and ha == hb and (score >= 0.35 or (not sa and not sb)):
+                candidates.append({'paths': list(pair), 'reason': 'title_match', 'score': round(score, 3)})
+
+    candidates.sort(key=lambda item: (-float(item['score']), item['paths']))
+    return candidates
+
+
+def audit_specs(
+    cfg: Config,
+    *,
+    max_per_dir: int | None = None,
+    stale_days: int | None = None,
+    max_lines: int | None = None,
+    max_bytes: int | None = None,
+    repo: str | None = None,
+    scope: str | None = None,
+) -> dict:
+    """只读体检 Spec 目录：检查死链、孤儿、失效路径、仓库漂移、单篇膨胀、空壳模板、未核验、重复候选与待归档规范。"""
+    eff_max_per_dir = cfg.spec_config['maxPerDir'] if max_per_dir is None else max_per_dir
+    eff_stale_days = cfg.spec_config['staleDays'] if stale_days is None else stale_days
+    eff_max_lines = cfg.spec_config['maxLines'] if max_lines is None else max_lines
+    eff_max_bytes = cfg.spec_config['maxBytes'] if max_bytes is None else max_bytes
+    if eff_max_per_dir < 1 or eff_stale_days < 1 or eff_max_lines < 1 or eff_max_bytes < 1:
+        raise ValueError('max_per_dir、stale_days、max_lines 和 max_bytes 必须为正整数')
     warnings = list(cfg.warnings)
     all_docs = _safe_walk(cfg.spec, warnings, include_archived=True)
     today = date.today()
@@ -549,9 +773,15 @@ def audit_specs(cfg: Config, *, max_per_dir: int = 20, stale_days: int = 180,
     active_docs: list[Path] = []
     index_docs: list[Path] = []
     counts = {'total': 0, 'active': 0, 'archived': 0, 'deprecated': 0, 'superseded': 0}
+    total_bytes = 0
     per_dir: dict[str, int] = {}
     invalid_frontmatter = []
     stale_verified = []
+    unverified_docs: list[str] = []
+    oversized_docs = []
+    template_stubs = []
+    pending_archive_specs = []
+    duplicate_inputs: list[dict[str, object]] = []
     stale_paths = []
     drifted_repos = []
     broken_links = []
@@ -564,7 +794,8 @@ def audit_specs(cfg: Config, *, max_per_dir: int = 20, stale_days: int = 180,
         if scope_prefixes and not any(rel_posix == p or rel_posix.startswith(f'{p}/') for p in scope_prefixes):
             continue
         try:
-            text = doc.read_text(encoding='utf-8-sig')
+            raw_bytes = doc.read_bytes()
+            text = raw_bytes.decode('utf-8-sig')
         except (OSError, UnicodeError) as exc:
             warnings.append(f'无法读取 {doc}：{exc}')
             continue
@@ -590,55 +821,60 @@ def audit_specs(cfg: Config, *, max_per_dir: int = 20, stale_days: int = 180,
         else:
             counts['active'] += 1
         active_docs.append(doc)
+        size_bytes = len(raw_bytes)
+        line_count = len(text.splitlines())
+        total_bytes += size_bytes
 
         parent_rel = rel.parent.as_posix()
         per_dir[parent_rel] = per_dir.get(parent_rel, 0) + 1
 
         if errors:
             invalid_frontmatter.append({'path': rel_posix, 'errors': errors})
+        if status in ('deprecated', 'superseded'):
+            pending_archive_specs.append({
+                'path': rel_posix,
+                'status': status,
+                'superseded_by': meta.get('superseded_by') if isinstance(meta.get('superseded_by'), str) else None,
+            })
+
         verified = meta.get('last_verified')
-        if isinstance(verified, str) and _DATE_RE.fullmatch(verified):
+        if verified is None:
+            unverified_docs.append(rel_posix)
+        elif isinstance(verified, str) and _DATE_RE.fullmatch(verified):
             try:
                 age = (today - date.fromisoformat(verified)).days
-                if age > stale_days:
+                if age > eff_stale_days:
                     stale_verified.append({'path': rel_posix, 'last_verified': verified, 'age_days': age})
             except ValueError:
                 pass
 
-        local_repo_roots: list[Path] = []
+        if line_count > eff_max_lines or size_bytes > eff_max_bytes:
+            oversized_docs.append({
+                'path': rel_posix,
+                'size_bytes': size_bytes,
+                'line_count': line_count,
+                'limits': {'max_lines': eff_max_lines, 'max_bytes': eff_max_bytes},
+            })
+
+        stub_reasons, body_chars = _detect_template_stub(body)
+        if stub_reasons:
+            template_stubs.append({'path': rel_posix, 'reasons': stub_reasons, 'body_chars': body_chars})
+        else:
+            exact_hash, norm_h1, shingles = _doc_fingerprint(body)
+            duplicate_inputs.append({
+                'path': rel_posix, 'exact_hash': exact_hash, 'h1': norm_h1, 'shingles': shingles,
+            })
+
         for sr in spec_repos:
             drift = check_repo_drift(cfg.project, sr)
             if drift:
                 drifted_repos.append({'path': rel_posix, 'repo': sr, 'reason': drift})
-            sr_path = sr.get('path')
-            if sr_path:
-                cand_root = cfg.project if sr_path == '.' else cfg.project / sr_path
-                if cand_root.is_dir():
-                    local_repo_roots.append(cand_root)
 
-        unfocused = _strip_fences(body)
-        missing_refs = []
-        # 当规范归属唯一本地子仓时，优先按子仓顶层目录校验仓内代码路径，同时兼容工作区相对路径。
-        check_bases: list[tuple[Path, set[str]]] = []
-        if len(local_repo_roots) == 1:
-            base_dir = local_repo_roots[0]
-            if base_dir not in repo_top_cache:
-                repo_top_cache[base_dir] = _top_dirs(base_dir)
-            check_bases.append((base_dir, repo_top_cache[base_dir]))
-        check_bases.append((cfg.project, top_dirs))
-
-        for match in _CODE_PATH_RE.finditer(unfocused):
-            candidate = match.group(1).rstrip('.,:;)')
-            if any(ch in candidate for ch in _WILDCARD_CHARS):
-                continue
-            first = candidate.split('/', 1)[0]
-            applicable = [base for base, dirs in check_bases if first in dirs]
-            if not applicable:
-                continue
-            if not any((base / candidate).exists() for base in applicable):
-                missing_refs.append(candidate)
+        missing_refs = _find_stale_code_paths(
+            cfg, body, spec_repos, top_dirs=top_dirs, repo_top_cache=repo_top_cache,
+        )
         if missing_refs:
-            stale_paths.append({'path': rel_posix, 'missing_refs': sorted(set(missing_refs))})
+            stale_paths.append({'path': rel_posix, 'missing_refs': missing_refs})
 
     for idx_doc in index_docs:
         try:
@@ -668,22 +904,40 @@ def audit_specs(cfg: Config, *, max_per_dir: int = 20, stale_days: int = 180,
         if doc.resolve() not in referenced_in_index
     ]
     overcrowded_dirs = [
-        {'dir': d, 'count': c, 'limit': max_per_dir}
+        {'dir': d, 'count': c, 'limit': eff_max_per_dir}
         for d, c in sorted(per_dir.items())
-        if c > max_per_dir
+        if c > eff_max_per_dir
     ]
-    return {
+    duplicate_candidates = _find_duplicate_candidates(duplicate_inputs)
+    result: dict[str, object] = {
         'spec_root': str(cfg.spec),
-        'summary': counts | {'indexes': len(index_docs), 'directories': len(per_dir)},
+        'summary': counts | {
+            'indexes': len(index_docs),
+            'directories': len(per_dir),
+            'total_bytes': total_bytes,
+        },
         'broken_links': broken_links,
         'orphans': orphans,
         'overcrowded_dirs': overcrowded_dirs,
+        'oversized_docs': oversized_docs,
+        'template_stubs': template_stubs,
+        'unverified_docs': unverified_docs,
+        'duplicate_candidates': duplicate_candidates,
+        'pending_archive_specs': pending_archive_specs,
         'stale_verified': stale_verified,
         'stale_paths': stale_paths,
         'drifted_repos': drifted_repos,
         'invalid_frontmatter': invalid_frontmatter,
         'warnings': warnings,
     }
+    try:
+        from telemetry import spec_telemetry_hints
+        hints = spec_telemetry_hints(cfg, [doc.relative_to(cfg.spec).as_posix() for doc in active_docs])
+        if hints is not None:
+            result['telemetry_hints'] = hints
+    except Exception:
+        pass
+    return result
 
 
 def _resolve_spec_target(cfg: Config, target: str) -> Path:
@@ -719,57 +973,184 @@ def _resolve_spec_target(cfg: Config, target: str) -> Path:
     return resolved
 
 
-def archive_spec(cfg: Config, target: str, *, superseded_by: str | None = None,
-                 reason: str | None = None, apply: bool = False) -> dict:
-    """预览或归档单篇规范至 spec/_archive/，并自动维护 frontmatter 状态。"""
-    source = _resolve_spec_target(cfg, target)
-    rel = source.relative_to(cfg.spec)
-    archive_root = cfg.spec / '_archive'
-    if archive_root.exists() and (is_link(archive_root.lstat()) or not archive_root.is_dir()):
-        raise ValueError(f'归档目录无效或为链接：{archive_root}')
-    dest = archive_root / rel
-    if dest.exists() or dest.is_symlink():
-        raise ValueError(f'归档目标已存在，拒绝覆盖：{dest}')
-
-    text = source.read_text(encoding='utf-8-sig')
-    meta, body, _ = parse_frontmatter(text)
-    meta['status'] = 'archived'
-    meta['archived_at'] = date.today().isoformat()
-    if superseded_by:
-        meta['superseded_by'] = superseded_by.strip()
-    if reason:
-        meta['archive_reason'] = reason.strip()
-    updated_text = render_frontmatter(meta, body)
-
-    # 找出引用了该规范的 index.md，提示同步更新索引
+def _plan_index_updates(cfg: Config, targets: set[Path]) -> tuple[list[str], list[dict[str, object]], dict[Path, bytes]]:
+    """扫描未归档 index.md，找出指向待归档目标的引用并规划安全的行级摘除。"""
     warnings: list[str] = []
-    index_refs = []
+    index_refs: list[str] = []
+    index_updates: list[dict[str, object]] = []
+    pending_writes: dict[Path, bytes] = {}
     for doc in _safe_walk(cfg.spec, warnings, include_archived=False):
         if doc.name != 'index.md':
             continue
-        idx_text = _strip_fences(doc.read_text(encoding='utf-8-sig'))
-        for m in _LINK_RE.finditer(idx_text):
-            raw_t = m.group(1).split('#', 1)[0].split('?', 1)[0]
-            if not raw_t or raw_t.startswith(('http://', 'https://', 'mailto:')):
+        raw = doc.read_bytes()
+        text = raw.decode('utf-8-sig')
+        has_bom = raw.startswith(b'\xef\xbb\xbf')
+        lines = text.splitlines(keepends=True)
+        fence = ''
+        removed_lines: list[dict[str, object]] = []
+        manual_lines: list[dict[str, object]] = []
+        kept_lines: list[str] = []
+        referenced = False
+        for lineno, line in enumerate(lines, start=1):
+            fence, fenced = step_fence(line.strip(), fence)
+            if fenced:
+                kept_lines.append(line)
                 continue
-            if (doc.parent / raw_t).resolve() == source:
-                index_refs.append(doc.relative_to(cfg.spec).as_posix())
-                break
+            local_links: list[Path] = []
+            hit_target = False
+            for m in _LINK_RE.finditer(line):
+                raw_t = m.group(1).split('#', 1)[0].split('?', 1)[0]
+                if not raw_t or raw_t.startswith(('http://', 'https://', 'mailto:')):
+                    continue
+                resolved = (doc.parent / raw_t).resolve()
+                local_links.append(resolved)
+                if resolved in targets:
+                    hit_target = True
+            if not hit_target:
+                kept_lines.append(line)
+                continue
+            referenced = True
+            # 仅对独立列表项或表格行、且行内所有本地链接均属于待归档目标时自动摘除，防止误删其他有效引用。
+            all_targeted = bool(local_links) and all(p in targets for p in local_links)
+            if _LIST_OR_TABLE_LINE_RE.match(line) and all_targeted:
+                removed_lines.append({'line': lineno, 'text': line.rstrip('\r\n')})
+            else:
+                manual_lines.append({'line': lineno, 'text': line.rstrip('\r\n')})
+                kept_lines.append(line)
+        if not referenced:
+            continue
+        rel_idx = doc.relative_to(cfg.spec).as_posix()
+        index_refs.append(rel_idx)
+        entry: dict[str, object] = {
+            'index': rel_idx,
+            'removed_lines': removed_lines,
+        }
+        if manual_lines:
+            entry['manual_review_required'] = manual_lines
+        index_updates.append(entry)
+        if removed_lines:
+            new_bytes = ''.join(kept_lines).encode('utf-8')
+            if has_bom:
+                new_bytes = b'\xef\xbb\xbf' + new_bytes
+            pending_writes[doc] = new_bytes
+    return index_refs, index_updates, pending_writes
 
-    payload = {
-        'status': 'archived' if apply else 'preview',
-        'source': str(source),
-        'destination': str(dest),
-        'rel': rel.as_posix(),
-        'superseded_by': superseded_by.strip() if superseded_by else None,
-        'reason': reason.strip() if reason else None,
-        'index_references': index_refs,
-    }
-    if not apply:
+
+def archive_specs(
+    cfg: Config,
+    targets: list[str],
+    *,
+    superseded_by: str | None = None,
+    reason: str | None = None,
+    apply: bool = False,
+    update_index: bool = False,
+) -> dict:
+    """预览或归档单篇/多篇规范至 spec/_archive/，可选联动安全清理 index.md。"""
+    if not targets:
+        raise ValueError('至少需要提供一个待归档的规范路径')
+    archive_root = cfg.spec / '_archive'
+    if archive_root.exists() and (is_link(archive_root.lstat()) or not archive_root.is_dir()):
+        raise ValueError(f'归档目录无效或为链接：{archive_root}')
+
+    today_iso = date.today().isoformat()
+    sup_clean = superseded_by.strip() if superseded_by else None
+    reason_clean = reason.strip() if reason else None
+
+    planned: list[dict[str, object]] = []
+    seen_sources: set[Path] = set()
+    for target in targets:
+        source = _resolve_spec_target(cfg, target)
+        if source in seen_sources:
+            raise ValueError(f'归档目标重复：{source.relative_to(cfg.spec).as_posix()}')
+        seen_sources.add(source)
+        rel = source.relative_to(cfg.spec)
+        dest = archive_root / rel
+        if dest.exists() or dest.is_symlink():
+            raise ValueError(f'归档目标已存在，拒绝覆盖：{dest}')
+        text = source.read_text(encoding='utf-8-sig')
+        meta, body, _ = parse_frontmatter(text)
+        meta['status'] = 'archived'
+        meta['archived_at'] = today_iso
+        if sup_clean:
+            meta['superseded_by'] = sup_clean
+        if reason_clean:
+            meta['archive_reason'] = reason_clean
+        updated_text = render_frontmatter(meta, body)
+        planned.append({
+            'source': source,
+            'dest': dest,
+            'rel': rel.as_posix(),
+            'updated_text': updated_text,
+        })
+
+    index_refs, index_updates, pending_writes = _plan_index_updates(cfg, seen_sources)
+    status_val = 'archived' if apply else 'preview'
+
+    if apply:
+        for item in planned:
+            source: Path = item['source']  # type: ignore[assignment]
+            dest: Path = item['dest']  # type: ignore[assignment]
+            updated_text: str = item['updated_text']  # type: ignore[assignment]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            mode = stat.S_IMODE(source.lstat().st_mode)
+            atomic_replace(dest, updated_text.encode('utf-8'), mode=mode)
+            os.unlink(source)
+        if update_index:
+            for idx_path, new_bytes in pending_writes.items():
+                mode = stat.S_IMODE(idx_path.lstat().st_mode)
+                atomic_replace(idx_path, new_bytes, mode=mode)
+
+    if len(planned) == 1:
+        item = planned[0]
+        payload: dict[str, object] = {
+            'status': status_val,
+            'source': str(item['source']),
+            'destination': str(item['dest']),
+            'rel': item['rel'],
+            'superseded_by': sup_clean,
+            'reason': reason_clean,
+            'index_references': index_refs,
+        }
+        if update_index:
+            payload['index_updates'] = index_updates
         return payload
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IMODE(source.lstat().st_mode)
-    atomic_replace(dest, updated_text.encode('utf-8'), mode=mode)
-    os.unlink(source)
+    payload = {
+        'status': status_val,
+        'batch': True,
+        'count': len(planned),
+        'superseded_by': sup_clean,
+        'reason': reason_clean,
+        'items': [
+            {
+                'source': str(item['source']),
+                'destination': str(item['dest']),
+                'rel': item['rel'],
+            }
+            for item in planned
+        ],
+        'index_references': index_refs,
+    }
+    if update_index:
+        payload['index_updates'] = index_updates
     return payload
+
+
+def archive_spec(
+    cfg: Config,
+    target: str,
+    *,
+    superseded_by: str | None = None,
+    reason: str | None = None,
+    apply: bool = False,
+    update_index: bool = False,
+) -> dict:
+    """预览或归档单篇规范至 spec/_archive/，并自动维护 frontmatter 状态。"""
+    return archive_specs(
+        cfg,
+        [target],
+        superseded_by=superseded_by,
+        reason=reason,
+        apply=apply,
+        update_index=update_index,
+    )

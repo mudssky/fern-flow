@@ -15,7 +15,14 @@ from datetime import datetime
 from pathlib import Path
 
 from config import TrellisChoiceRequired, resolve
-from storage import UPGRADE_BACKUP_PREFIX, atomic_replace, check_name, is_link, load_strict_json
+from storage import (
+    RUNTIME_DIR_NAME,
+    UPGRADE_BACKUP_PREFIX,
+    atomic_replace,
+    check_name,
+    is_link,
+    load_strict_json,
+)
 
 
 _RECORD = '.fern-flow.json'
@@ -141,6 +148,28 @@ def recover(target: Path) -> None:
         backup.rename(target)
 
 
+def ensure_gitignore_rules(root: Path, rules: tuple[bytes, ...]) -> None:
+    """幂等确保数据根 .gitignore 包含指定忽略规则，保留既有行尾与权限。"""
+    ignore = root / '.gitignore'
+    try:
+        data = _read(ignore)
+    except FileNotFoundError:
+        data, mode = b'', None
+    else:
+        if b'\0' in data:
+            raise ValueError(f'无法安全追加 Git 忽略规则：{ignore}')
+        mode = stat.S_IMODE(ignore.lstat().st_mode)
+    existing = set(data.splitlines())
+    missing = [rule for rule in rules if rule not in existing]
+    if not missing:
+        return
+    newline = b'\r\n' if b'\r\n' in data else b'\n'
+    if data and not data.endswith(b'\n'):
+        data += newline
+    addition = newline.join(missing) + newline
+    atomic_replace(ignore, data + addition, mode)
+
+
 def _prepare_backups(target: Path, root_arg: str | None, trellis: str | None, *, replacing: bool) -> Path | None:
     """按安装项目的生效数据根准备备份，不从可单独覆盖的 tasks/spec 路径反推。"""
     project = target.absolute().parents[2]
@@ -159,22 +188,7 @@ def _prepare_backups(target: Path, root_arg: str | None, trellis: str | None, *,
     if is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise ValueError(f'备份目录不能是链接或非目录：{root}')
 
-    ignore = root / '.gitignore'
-    rule = f'/{UPGRADE_BACKUP_PREFIX}*/'.encode()
-    try:
-        data = _read(ignore)
-    except FileNotFoundError:
-        data, mode = b'', None
-    else:
-        if b'\0' in data:
-            raise ValueError(f'无法安全追加 Git 忽略规则：{ignore}')
-        if rule in data.splitlines():
-            return root
-        mode = stat.S_IMODE(ignore.lstat().st_mode)
-    newline = b'\r\n' if b'\r\n' in data else b'\n'
-    if data and not data.endswith(b'\n'):
-        data += newline
-    atomic_replace(ignore, data + rule + newline, mode)
+    ensure_gitignore_rules(root, (f'/{UPGRADE_BACKUP_PREFIX}*/'.encode(), f'/{RUNTIME_DIR_NAME}/'.encode()))
     return root
 
 

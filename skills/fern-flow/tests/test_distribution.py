@@ -84,14 +84,15 @@ class DistributionTests(Project):
         self.install()
         root = self.repo / '.fernflow'
         ignore = root / '.gitignore'
-        self.assertEqual(ignore.read_bytes(), b'/.fern-flow.backup-*/\n')
+        self.assertEqual(ignore.read_bytes(), b'/.fern-flow.backup-*/\n/.runtime/\n')
         self.assertEqual(list(root.iterdir()), [ignore])
         # 模拟旧项目已有未以换行结尾的自定义规则。
         original = b'# local\r\n/local/'
         ignore.write_bytes(original)
         backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
-        self.assertEqual(ignore.read_bytes(), original + b'\r\n/.fern-flow.backup-*/\r\n')
+        self.assertEqual(ignore.read_bytes(), original + b'\r\n/.fern-flow.backup-*/\r\n/.runtime/\r\n')
         self.assertIn('/.fern-flow.backup-*/', git('check-ignore', '-v', str(backup / 'SKILL.md')))
+        self.assertIn('/.runtime/', git('check-ignore', '-v', str(root / '.runtime/events-2026-12.jsonl')))
         paths = ['tasks/archive/2026-01/example/prd.md', 'spec/index.md', 'config.json']
         for name in paths:
             path = root / name
@@ -110,7 +111,7 @@ class DistributionTests(Project):
         self.install()
         with patch.object(dist, 'atomic_replace', side_effect=AssertionError('重复写入')):
             self.install()
-        self.assertEqual(ignore.read_bytes(), b'# custom\n/.fern-flow.backup-*/\n')
+        self.assertEqual(ignore.read_bytes(), b'# custom\n/.fern-flow.backup-*/\n/.runtime/\n')
         self.assertEqual(list(ignore.parent.iterdir()), [ignore])
 
     def test_nested_install_with_trellis_keeps_backups_local(self):
@@ -121,7 +122,7 @@ class DistributionTests(Project):
         self.install()
         backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
         self.assertEqual(backup.parent, nested / '.trellis')
-        self.assertEqual((nested / '.trellis/.gitignore').read_bytes(), b'/.fern-flow.backup-*/\n')
+        self.assertEqual((nested / '.trellis/.gitignore').read_bytes(), b'/.fern-flow.backup-*/\n/.runtime/\n')
         self.assertFalse((self.repo / '.fernflow').exists())
         self.assertFalse((nested / '.fernflow').exists())
         cfg = self.invoke('--project', nested, 'config', 'current')

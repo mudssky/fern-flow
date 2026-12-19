@@ -234,3 +234,42 @@ class ConfigTests(unittest.TestCase):
         local_old.write_text('{"language": "zh-CN", "language": "en-US"}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, '重复'):
             config.resolve(self.project)
+
+    def test_telemetry_and_spec_config_and_runtime_empty_detection(self):
+        # 仅有 .gitignore 与 .runtime/ 的子仓 .fernflow 目录不得被误判为独立任务库
+        parent_tasks = self.project / '.fernflow/tasks'
+        parent_tasks.mkdir(parents=True)
+        child = self.project / 'apps/web'
+        (child / '.git').mkdir(parents=True)
+        (child / '.fernflow/.runtime').mkdir(parents=True)
+        (child / '.fernflow/.gitignore').write_text('/.runtime/\n', encoding='utf-8')
+        discovered = config.resolve(child)
+        self.assertEqual(discovered.project, self.project)
+
+        # telemetry 与 spec 配置合法解析与来源追踪
+        shared = self.project / '.fernflow/config.json'
+        self.put(shared, {
+            'version': 1,
+            'telemetry': {'enabled': False, 'retentionDays': 90},
+            'spec': {'maxLines': 300, 'maxBytes': 16384, 'staleDays': 120, 'maxPerDir': 15},
+        })
+        cfg = config.resolve(self.project)
+        self.assertEqual(cfg.telemetry, {'enabled': False, 'retentionDays': 90})
+        self.assertEqual(cfg.spec_config, {'maxLines': 300, 'maxBytes': 16384, 'staleDays': 120, 'maxPerDir': 15})
+        self.assertEqual(cfg.sources['telemetry.enabled'], str(shared))
+        self.assertEqual(cfg.sources['spec.maxLines'], str(shared))
+
+        # 非法值严格报错
+        for bad in (
+            {'telemetry': {'enabled': 'yes'}},
+            {'telemetry': {'retentionDays': -1}},
+            {'telemetry': {'retentionDays': True}},
+            {'spec': {'maxLines': 0}},
+            {'spec': {'maxBytes': '20480'}},
+            {'spec': {'unknownKey': 1}},
+        ):
+            with self.subTest(bad=bad):
+                self.put(shared, bad)
+                with self.assertRaises(ValueError):
+                    config.resolve(self.project)
+

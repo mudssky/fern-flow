@@ -21,9 +21,13 @@ class TestEngine(Project):
         return json.loads((self.tasks / name / 'task.json').read_text(encoding='utf-8'))
 
     def reject(self, *args):
-        # 拒绝请求时，既不改已有文件，也不留下孤立的任务目录。
+        # 拒绝请求时，既不改已有文件，也不留下孤立的任务目录（不计非 Git 运行期遥测日志）。
         def snapshot():
-            return {p: p.read_bytes() if p.is_file() else None for p in self.repo.rglob('*')}
+            return {
+                p: p.read_bytes() if p.is_file() else None
+                for p in self.repo.rglob('*')
+                if '.runtime' not in p.parts
+            }
 
         before = snapshot()
         self.invoke(*args, ok=False)
@@ -180,7 +184,9 @@ class TestEngine(Project):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['external'], data['external'])
         self.assertEqual(manifest.read_bytes(), before)
         self.assertFalse((self.repo / '.fernflow').exists())
-        self.assertFalse((old / '.runtime').exists())
+        self.assertFalse((old / 'sessions').exists())
+        self.assertTrue((old / '.runtime/fernflow').is_dir())
+        self.assertTrue((old / '.runtime/.gitignore').is_file())
         outside = self.repo / 'src'
         shutil.copytree(folder, outside)
         self.reject(*args, 'archive', '../../src', '--resolution', 'cancelled', '--reason', '越界')

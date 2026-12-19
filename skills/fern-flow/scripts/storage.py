@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 
 UPGRADE_BACKUP_PREFIX = '.fern-flow.backup-'
+RUNTIME_DIR_NAME = '.runtime'
 ARCHIVE_MONTH_RE = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
 TASK_DIR_RE = re.compile(r'(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])-(.+)')
 _FENCE_RE = re.compile(r'`{3,}|~{3,}')

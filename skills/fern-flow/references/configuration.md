@@ -2,7 +2,7 @@
 
 ## 先定位，再决定是否配置
 
-运行 `task config current`，读 `project`、`root`、`tasks`、`spec`、`sources`、`warnings`。从调用目录向上找共享或本地配置及数据目录，在用户主目录前停止。子仓可以使用父仓的统一任务库；仅含安装器生成的 `.gitignore` 和升级备份的 `.fernflow/` 不算独立任务库。多处命中须用 `task --project /项目根 config current` 消歧；没有标志则用最近 Git 根或当前目录。显式参数放在动作之前，确认后每次调用沿用同一目标。
+运行 `task config current`，读 `project`、`root`、`tasks`、`spec`、`sources`、`warnings`。从调用目录向上找共享或本地配置及数据目录，在用户主目录前停止。子仓可以使用父仓的统一任务库；仅含安装器生成的 `.gitignore`、升级备份和运行期 `.runtime/` 的 `.fernflow/` 不算独立任务库。多处命中须用 `task --project /项目根 config current` 消歧；没有标志则用最近 Git 根或当前目录。显式参数放在动作之前，确认后每次调用沿用同一目标。
 
 无需初始化，也不必创建配置文件。新建共享配置时，复用 `.trellis/` 的项目用 `.trellis/fernflow.json`，独立项目用 `.fernflow/config.json`。首次建项才创建任务目录。路径相对于项目根（不是配置所在目录），不得越界、重叠或指向 Git 内部。普通配置不自动迁移项目资料；用户明确要求停用 Trellis hook 并切到 FernFlow 时，按[迁移指南](migrate-trellis.md)执行。
 
@@ -149,6 +149,29 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `workspace.sharedSpec`：相对 `spec` 根的通用规范目录数组（如 `["shared"]`），每次 `task context` 均会附带。
 - `workspace.scopes.<name>`：声明可选的仓库集合 / 业务域映射；`spec` 为相对 `spec` 根的子目录数组，`repos` 为项目内子仓路径/glob 或 Git 远端地址数组。配置非空时作为 `scope` 白名单，并在 `task create` 传入 `--repo` 或在嵌套子仓目录自动推断出仓库且唯一命中某集合时自动填充 `scope`。
 - **任务与仓库绑定**：`task create` / `update` 支持 `--repo <子仓路径或远端URL>`（自动向上定位具体 Git 仓库根并抓取脱敏 `origin`，拒绝非 Git 普通目录）与可选 `--scope`；`task list` 支持 `--scope <name|unscoped>`、`--repo <路径|仓名|远端>` 与 `--here`；`task validate` 会检出非法 `scope` 并告警本地缺失或远端漂移的仓库。
+
+## 运行期统计（`telemetry`）与 Spec 体检阈值（`spec`）
+
+均为可选配置段，省略时使用内置默认值：
+
+```json
+{
+  "telemetry": {
+    "enabled": true,
+    "retentionDays": 0
+  },
+  "spec": {
+    "maxLines": 400,
+    "maxBytes": 20480,
+    "staleDays": 180,
+    "maxPerDir": 20
+  }
+}
+```
+
+- `telemetry.enabled`：布尔值，默认 `true`。开启后 `task.py` 在数据根已存在时 best-effort 向 `<root>/.runtime/events-YYYY-MM.jsonl`（复用 `.trellis` 时隔离在 `.trellis/.runtime/fernflow/`）追加脱敏调用事件；`.runtime/` 自动受 `.gitignore` 忽略不入库，写入异常永不中断主命令；`task stats` 自身不写入事件避免自膨胀。
+- `telemetry.retentionDays`：非负整数，默认 `0`（永久保留，绝不在后台静默删除历史日志）。仅在主动执行 `task stats --prune [--days N] [--apply]` 且生效天数 `> 0` 时按月预览或清理过期事件文件。
+- `spec`：统一控制 `task spec match` 健康摘要与 `task spec audit` 的默认阈值（`maxLines` 单篇行数上限、`maxBytes` 单篇字节上限、`staleDays` 核验过期天数、`maxPerDir` 单目录规范数上限），均支持通过 CLI 参数单次覆盖。
 
 ## 一次配置
 

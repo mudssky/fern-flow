@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -129,44 +130,65 @@ def parser() -> argparse.ArgumentParser:
     spec_match.add_argument('--git-diff', action='store_true', help='合并当前 Git 变更文件进行匹配')
     spec_match.add_argument('--repo', action='append', default=[], help='按具体 Git 仓库筛选并扫描子仓 diff，可重复')
     spec_match.add_argument('--task', help='按指定任务关联的仓库列表筛选并扫描子仓 diff')
+    spec_match.add_argument('--max-lines', type=int, default=None, help='单篇行数超限阈值（默认读 spec.maxLines）')
+    spec_match.add_argument('--max-bytes', type=int, default=None, help='单篇字节超限阈值（默认读 spec.maxBytes）')
+    spec_match.add_argument('--stale-days', type=int, default=None, help='last_verified 过期天数阈值（默认读 spec.staleDays）')
     spec_audit = spec_cmds.add_parser('audit', allow_abbrev=False,
-                                      help='只读体检 Spec 目录（死链、孤儿、失效路径、仓库漂移、陈旧核验）')
-    spec_audit.add_argument('--max-per-dir', type=int, default=20, help='单目录规范数阈值，默认 20')
-    spec_audit.add_argument('--stale-days', type=int, default=180, help='last_verified 过期天数阈值，默认 180')
+                                      help='只读体检 Spec 目录（死链、孤儿、失效路径、仓库漂移、膨胀、模板、重复、陈旧核验）')
+    spec_audit.add_argument('--max-per-dir', type=int, default=None, help='单目录规范数阈值（默认读 spec.maxPerDir，内置 20）')
+    spec_audit.add_argument('--stale-days', type=int, default=None, help='last_verified 过期天数阈值（默认读 spec.staleDays，内置 180）')
+    spec_audit.add_argument('--max-lines', type=int, default=None, help='单篇行数阈值（默认读 spec.maxLines，内置 400）')
+    spec_audit.add_argument('--max-bytes', type=int, default=None, help='单篇字节阈值（默认读 spec.maxBytes，内置 20480）')
     spec_audit.add_argument('--repo', help='仅体检归属指定 Git 仓库的规范')
     spec_audit.add_argument('--scope', help='仅体检指定 scope 目录下的规范')
     spec_archive = spec_cmds.add_parser('archive', allow_abbrev=False,
-                                        help='预览或归档单篇规范至 spec/_archive/')
-    spec_archive.add_argument('target', help='规范相对路径（相对 spec 目录或项目根）')
+                                        help='预览或归档单篇/多篇规范至 spec/_archive/')
+    spec_archive.add_argument('target', nargs='+', help='规范相对路径（相对 spec 目录或项目根，可传多个）')
     spec_archive.add_argument('--superseded-by', help='替代该规范的新规范路径')
     spec_archive.add_argument('--reason', help='归档原因说明')
+    spec_archive.add_argument('--update-index', action='store_true', help='联动预览/清理 index.md 中对应的列表或表格链接行')
     spec_archive.add_argument('--apply', action='store_true', help='执行归档落盘（省略时仅预览）')
+    stats = sub('stats', help='查看运行期全量调用统计报表、原始脱敏事件或清理过期日志')
+    stats.add_argument('--days', type=int, default=None, help='统计或清理时间窗口天数（默认统计 90 天，0 表示全部历史）')
+    stats.add_argument('--scope', help='按任务/命令 scope 筛选')
+    stats.add_argument('--repo', help='按关联仓库路径、仓名或远端地址筛选')
+    stats.add_argument('--host', help='按运行宿主筛选（如 claude/codex/omp/cli）')
+    stats.add_argument('--format', choices=['json', 'text', 'md'], default='json', help='输出格式，默认 json')
+    stats.add_argument('--events', action='store_true', help='列出最近的原始脱敏事件记录')
+    stats.add_argument('--action', dest='filter_action', help='配合 --events 按动作名筛选（如 context 或 "spec match"）')
+    stats.add_argument('--limit', type=int, default=50, help='配合 --events 限制返回条数，默认 50')
+    stats.add_argument('--prune', action='store_true', help='预览或清理超出保留天数的旧月份事件日志')
+    stats.add_argument('--apply', action='store_true', help='配合 --prune 执行删除（省略时仅预览）')
     return cli
 
 
-def execute(args: argparse.Namespace):
-    """解析本次调用的数据源并执行单一操作。"""
+def _dispatch(cfg, args: argparse.Namespace):
+    """按解析后的配置执行单一子命令并返回原始结果对象。"""
     write = args.action in ('create', 'update', 'link', 'archive', 'restore')
-    verify_write = args.action == 'verify' and not args.dry_run and bool(args.name)
-    cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis,
-                  write=write or args.action == 'commit' or verify_write)
     if args.action == 'config':
         return cfg.as_dict()
+    if args.action == 'stats':
+        from telemetry import run_stats
+        return run_stats(cfg, args)
     if args.action == 'migrate':
         from migrate import migrate_trellis, restore_trellis
         if args.migrate_action == 'trellis':
             return migrate_trellis(cfg, args)
         return restore_trellis(cfg, args)
     if args.action == 'spec':
-        from spec_ops import archive_spec, audit_specs, match_specs
+        from spec_ops import archive_specs, audit_specs, match_specs
         if args.spec_action == 'match':
             return match_specs(cfg, files=args.file, git_diff=args.git_diff,
-                               repos=args.repo, task_name=args.task)
+                               repos=args.repo, task_name=args.task,
+                               max_lines=args.max_lines, max_bytes=args.max_bytes,
+                               stale_days=args.stale_days)
         if args.spec_action == 'audit':
             return audit_specs(cfg, max_per_dir=args.max_per_dir, stale_days=args.stale_days,
+                               max_lines=args.max_lines, max_bytes=args.max_bytes,
                                repo=args.repo, scope=args.scope)
-        return archive_spec(cfg, args.target, superseded_by=args.superseded_by,
-                            reason=args.reason, apply=args.apply)
+        return archive_specs(cfg, args.target, superseded_by=args.superseded_by,
+                             reason=args.reason, apply=args.apply,
+                             update_index=args.update_index)
     if args.action != 'context':
         for warning in cfg.warnings:
             print(f'FernFlow: {warning}', file=sys.stderr)
@@ -224,11 +246,41 @@ def execute(args: argparse.Namespace):
                          extra_warnings=list(db.errors.values()))
 
 
+def execute(args: argparse.Namespace):
+    """解析本次调用的数据源、执行单一操作并 best-effort 记录运行期事件。"""
+    start = time.monotonic()
+    write = args.action in ('create', 'update', 'link', 'archive', 'restore')
+    verify_write = args.action == 'verify' and not args.dry_run and bool(args.name)
+    cfg = None
+    from_status = None
+    try:
+        cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis,
+                      write=write or args.action == 'commit' or verify_write)
+        if args.action in ('update', 'archive', 'restore'):
+            from telemetry import peek_task_status
+            from_status = peek_task_status(cfg, args.name, history=args.action == 'restore')
+        result = _dispatch(cfg, args)
+    except (ValueError, OSError) as exc:
+        if cfg is not None:
+            from telemetry import record_invocation
+            record_invocation(cfg, args, duration_ms=(time.monotonic() - start) * 1000.0,
+                              ok=False, exc=exc, from_status=from_status)
+        raise
+    from telemetry import record_invocation
+    record_invocation(cfg, args, duration_ms=(time.monotonic() - start) * 1000.0,
+                      ok=True, result=result, from_status=from_status)
+    return result
+
+
 def main(args: argparse.Namespace | None = None) -> int:
-    """成功输出 JSON 并返回 0；操作失败返回 1，参数错误返回 2。"""
+    """成功输出 JSON（或已格式化的 text/md）并返回 0；操作失败返回 1，参数错误返回 2。"""
     try:
         result = execute(args or parser().parse_args())
-        print(json.dumps(result, ensure_ascii=False, default=str))
+        from telemetry import RawOutput
+        if isinstance(result, RawOutput):
+            print(str(result))
+        else:
+            print(json.dumps(result, ensure_ascii=False, default=str))
         return 0
     except (ValueError, OSError) as exc:
         print(f'FernFlow: {exc}', file=sys.stderr)

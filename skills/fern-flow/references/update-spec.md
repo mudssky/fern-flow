@@ -32,7 +32,12 @@ tags: [backend, contract]
 ---
 ```
 
-- **按范围与仓库召回**：`task spec match [--file PATH ...] [--git-diff] [--repo REPO ...] [--task ID]` 支持按显式路径、当前 Git 变更、具体子仓或任务关联仓库召回活跃规范；多仓工作区中指定 `--repo` / `--task`（或在嵌套子仓内调用）时会自动读取对应子仓 `git status` 并以仓内/工作区双口径匹配 `scope`。
-- **双向复核（含淘汰检查）**：Finish 阶段复核规范时，除检查是否需要新增/修订外，同时检查本次变更是否推翻、替代或淘汰既有 Spec。
-- **只读体检**：`task spec audit [--max-per-dir 20] [--stale-days 180] [--repo REPO] [--scope SCOPE]` 检查 `index.md` 死链、孤儿文档、引用失效代码路径（声明了唯一本地 `repo` 时自动按子仓根校验）、`drifted_repos`（声明仓库缺失或 `origin` 漂移）、单目录膨胀和过期核验日期；不修改任何文件。
-- **归档隔离**：删除或归档规范须经用户明确确认。先运行 `task spec archive <path> [--superseded-by PATH] [--reason TEXT]` 预览并核对 `index_references`，获准后加 `--apply` 移入 `spec/_archive/` 并更新 Frontmatter 状态；`task context` 默认跳过 `spec/_archive/` 及 `status: archived` 文档。归档后同步清理对应 `index.md` 链接。
+- **按范围与仓库召回**：`task spec match [--file PATH ...] [--git-diff] [--repo REPO ...] [--task ID]` 支持按显式路径、当前 Git 变更、具体子仓或任务关联仓库召回活跃规范；多仓工作区中指定 `--repo` / `--task`（或在嵌套子仓内调用）时会自动读取对应子仓 `git status` 并以仓内/工作区双口径匹配 `scope`。命中结果会附带精简 `health` 摘要（`size_bytes`、`line_count`、`oversized`、`stale_paths_count`、`verified_status`）。
+- **日常微清洗（“先减后增”童子军规则）**：Finish 阶段复核本次命中的 1–3 篇 Spec 时，严格按以下顺序执行，不跨范围把无关大扫除混入功能提交：
+  1. **先查推翻与淘汰**：核对本次代码改动是否推翻、替代或废弃命中 Spec 中的既有条款；
+  2. **顺手瘦身修旧**：对照 `match` 返回的 `health` 线索（如 `stale_paths`、`oversized`、`verified_status: stale|missing`），清理明显失效的路径引用或已过时的旧段落；
+  3. **再做增补并刷日期**：补充本次验证过的新增约束，并对**本次实际核验过且仍有效**的 Spec 同步刷新 `last_verified` 为当日（禁止盲目全仓刷日期）。
+  - 写入权限沿用既有 `updateSpec` 策略（`collaborative` 默认 `ask`，`autonomous` 默认 `auto` 仅限本次获准开发范围）；**整篇归档或删除始终须用户显式确认**。
+- **只读体检**：`task spec audit [--max-per-dir N] [--stale-days N] [--max-lines N] [--max-bytes N] [--repo REPO] [--scope SCOPE]` 检查 `index.md` 死链、孤儿文档、引用失效代码路径（声明了唯一本地 `repo` 时自动按子仓根校验）、`drifted_repos`（声明仓库缺失或 `origin` 漂移）、单目录膨胀、单篇膨胀（`oversized_docs`）、空壳模板（`template_stubs`）、缺失核验（`unverified_docs`）、重复候选（`duplicate_candidates`）、滞留待归档（`pending_archive_specs`）和过期核验日期；若项目存在 `.runtime/` 调用日志，自动附带 `telemetry_hints`（僵尸/易碎 Spec）；不修改任何文件。
+- **归档隔离与索引联动**：删除或归档规范须经用户明确确认。先运行 `task spec archive <path> [path2 ...] [--superseded-by PATH] [--reason TEXT] [--update-index]` 预览完整归档清单、`index_references` 与待移除的 `index.md` 链接行，获准后加 `--apply` 移入 `spec/_archive/`、更新 Frontmatter 状态并安全同步清理 `index.md`（混排段落标记为需人工复核，不盲删）；`task context` 默认跳过 `spec/_archive/` 及 `status: archived` 文档。
+- **独立批量清洗**：多仓迁移前大扫除或周期性 Spec 治理，请按 [Spec Clean 清洗指南](clean-spec.md) 独立推进。

@@ -45,7 +45,11 @@ sys.addaudithook(record)
             (current / filename).write_text(text, encoding='utf-8')
 
         def snapshot():
-            return {p: p.read_bytes() if p.is_file() else None for p in self.repo.rglob('*')}
+            return {
+                p: p.read_bytes() if p.is_file() else None
+                for p in self.repo.rglob('*')
+                if '.runtime' not in p.parts
+            }
 
         before = snapshot()
         for level in ('brief', 'standard', 'full'):
@@ -166,7 +170,10 @@ sys.addaudithook(record)
         brief, opened = self.traced_context(current.name, '--level', 'brief')
         self.assertEqual(brief['references'], [str(current / 'prd.md')])
         self.assertTrue(brief['dependencies'][0]['archived'])
-        self.assertFalse([p for p in opened if p.suffix in ('.md', '.jsonl') and self.repo in p.parents])
+        self.assertFalse([
+            p for p in opened
+            if p.suffix in ('.md', '.jsonl') and self.repo in p.parents and '.runtime' not in p.parts
+        ])
         data, opened = self.traced_context(current.name, '--phase', 'implement')
         deps = data['dependencies']
         self.assertTrue(any(item.get('dir') == dep.name and item.get('archived') for item in deps))

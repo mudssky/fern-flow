@@ -214,3 +214,110 @@ class SpecGovernanceTests(Project):
         self.assertIn('repo: apps/portal/portal-web', archived_text)
         self.assertIn('remote: "git@github.com:org/portal-web.git"', archived_text)
 
+    def test_spec_match_health_and_hygiene_audit_checks(self):
+        old_day = (date.today() - timedelta(days=200)).isoformat()
+        self._write('src/ok.py', 'x = 1\n')
+        self._write('.fernflow/config.json', (
+            '{"version": 1, "spec": {"maxLines": 10, "maxBytes": 2048, "staleDays": 180, "maxPerDir": 20}}\n'
+        ))
+        long_body = '\n'.join(f'- 规则条目 {i}：确保接口校验 `src/ok.py` 保持幂等。' for i in range(1, 15))
+        self._write('.fernflow/spec/backend/heavy.md', (
+            f'---\nstatus: active\nscope: ["src/**"]\nlast_verified: {old_day}\n---\n'
+            f'# 重型后端契约\n\n引用失效文件 `src/missing_now.py`。\n{long_body}\n'
+        ))
+        self._write('.fernflow/spec/backend/stub.md', (
+            '---\nstatus: active\n---\n# 待填模板\n\n## 背景\nTODO: [fill in]\n'
+        ))
+        self._write('.fernflow/spec/backend/concise.md', (
+            '---\nstatus: active\n---\n# 铁律\n\n- 禁止直接拼接 SQL，使用 `src/ok.py` 参数化查询。\n'
+        ))
+        dup_body = (
+            '# 共享编码约束\n\n'
+            '所有服务端接口在接收外部输入前必须先校验签名、参数范围、租户隔离上下文与幂等键，'
+            '禁止在异常日志中输出令牌、私钥、连接串密码或完整请求头，所有重试均须具备退避上限。\n'
+        )
+        self._write('.fernflow/spec/backend/dup_a.md', f'---\nstatus: active\n---\n{dup_body}')
+        self._write('.fernflow/spec/frontend/dup_b.md', f'---\nstatus: active\n---\n{dup_body}')
+        self._write('.fernflow/spec/backend/old_dep.md', (
+            '---\nstatus: superseded\nsuperseded_by: backend/heavy.md\n---\n# 旧规则\n\n- 已被新规则替代的约束说明。\n'
+        ))
+
+        # 1. spec match 内嵌精简 health 摘要，使用 config.json 中的 spec.maxLines=10
+        matched = self.invoke('spec', 'match', '--file', 'src/ok.py')
+        self.assertEqual(len(matched['matched']), 1)
+        health = matched['matched'][0]['health']
+        self.assertTrue(health['oversized'])
+        self.assertEqual(health['stale_paths_count'], 1)
+        self.assertEqual(health['stale_paths'], ['src/missing_now.py'])
+        self.assertEqual(health['verified_status'], 'stale')
+
+        # 2. audit 检出 5 类新信号，且不把精炼规则 concise.md 误报为空壳
+        audit = self.invoke('spec', 'audit')
+        self.assertGreater(audit['summary']['total_bytes'], 0)
+        self.assertEqual([d['path'] for d in audit['oversized_docs']], ['backend/heavy.md'])
+        self.assertEqual([s['path'] for s in audit['template_stubs']], ['backend/stub.md'])
+        self.assertIn('backend/concise.md', audit['unverified_docs'])
+        self.assertNotIn('backend/heavy.md', audit['unverified_docs'])
+        self.assertEqual([p['path'] for p in audit['pending_archive_specs']], ['backend/old_dep.md'])
+        self.assertEqual(audit['pending_archive_specs'][0]['superseded_by'], 'backend/heavy.md')
+        self.assertTrue(any(
+            c['reason'] == 'exact_hash' and c['paths'] == ['backend/dup_a.md', 'frontend/dup_b.md']
+            for c in audit['duplicate_candidates']
+        ))
+        # 因刚才已运行过 spec match，.runtime 已存在，audit 自动附带 telemetry_hints
+        self.assertIn('telemetry_hints', audit)
+        self.assertIn('backend/concise.md', audit['telemetry_hints']['zombie_specs'])
+
+        # 3. CLI --max-lines 单次覆盖配置阈值
+        audit_relaxed = self.invoke('spec', 'audit', '--max-lines', '500', '--max-bytes', '20480')
+        self.assertEqual(audit_relaxed['oversized_docs'], [])
+
+    def test_spec_archive_batch_and_update_index(self):
+        self._write('.fernflow/spec/backend/index.md', (
+            '# Backend Index\n\n'
+            '- [Keep](./keep.md)\n'
+            '- [Old One](./old1.md)\n'
+            '| [Old Two](./old2.md) | 废弃 |\n'
+            '参见正文混排链接 [Old One](./old1.md) 需人工复核。\n'
+            '```md\n'
+            '- [Fence Example](./old1.md)\n'
+            '```\n'
+        ))
+        self._write('.fernflow/spec/backend/keep.md', '# Keep\n\nBody.\n')
+        self._write('.fernflow/spec/backend/old1.md', '# Old 1\n\nBody.\n')
+        self._write('.fernflow/spec/backend/old2.md', '# Old 2\n\nBody.\n')
+
+        # 批量归档 + --update-index 预览不改任何文件
+        preview = self.invoke(
+            'spec', 'archive', 'backend/old1.md', 'backend/old2.md',
+            '--reason', '批量清理', '--update-index',
+        )
+        self.assertEqual(preview['status'], 'preview')
+        self.assertTrue(preview['batch'])
+        self.assertEqual(preview['count'], 2)
+        self.assertEqual(len(preview['index_updates']), 1)
+        upd = preview['index_updates'][0]
+        self.assertEqual(len(upd['removed_lines']), 2)
+        self.assertEqual(len(upd['manual_review_required']), 1)
+        self.assertTrue((self.repo / '.fernflow/spec/backend/old1.md').is_file())
+
+        # 正式执行批量归档并联动更新 index.md
+        done = self.invoke(
+            'spec', 'archive', 'backend/old1.md', 'backend/old2.md',
+            '--reason', '批量清理', '--update-index', '--apply',
+        )
+        self.assertEqual(done['status'], 'archived')
+        self.assertFalse((self.repo / '.fernflow/spec/backend/old1.md').exists())
+        self.assertFalse((self.repo / '.fernflow/spec/backend/old2.md').exists())
+        self.assertTrue((self.repo / '.fernflow/spec/_archive/backend/old1.md').is_file())
+        self.assertTrue((self.repo / '.fernflow/spec/_archive/backend/old2.md').is_file())
+
+        idx_after = (self.repo / '.fernflow/spec/backend/index.md').read_text(encoding='utf-8')
+        self.assertIn('- [Keep](./keep.md)', idx_after)
+        self.assertNotIn('- [Old One](./old1.md)', idx_after)
+        self.assertNotIn('| [Old Two](./old2.md) | 废弃 |', idx_after)
+        # 混排段落与代码围栏内示例必须完整保留
+        self.assertIn('参见正文混排链接 [Old One](./old1.md) 需人工复核。', idx_after)
+        self.assertIn('- [Fence Example](./old1.md)', idx_after)
+
+

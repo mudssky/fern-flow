@@ -1,0 +1,217 @@
+"""验证运行期全量调用事件日志、脱敏边界、只读降级、重算统计与日志清理。"""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from support import Project
+
+
+class TelemetryTests(Project):
+    def _write(self, rel: str, content: str) -> Path:
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+        return path
+
+    def _invoke_raw(self, *args, env_extra: dict[str, str] | None = None, ok: bool = True) -> str:
+        env = dict(self.env)
+        if env_extra:
+            env.update(env_extra)
+        cmd = [sys.executable, '-B', self.script, *args]
+        result = subprocess.run(cmd, cwd=self.repo, env=env, capture_output=True, encoding='utf-8', timeout=15)
+        if ok:
+            self.assertEqual(result.returncode, 0, (args, result.stderr))
+            return result.stdout
+        self.assertNotEqual(result.returncode, 0, (args, result.stdout))
+        return result.stderr
+
+    def test_uninitialized_repo_does_not_create_runtime_dir(self):
+        # 未初始化 FernFlow 的目录只读探针不偷偷创建 .fernflow/.runtime
+        cfg = self.invoke('config', 'current')
+        self.assertEqual(cfg['telemetry'], {'enabled': True, 'retentionDays': 0})
+        self.assertFalse((self.repo / '.fernflow').exists())
+        self.assertEqual(self.invoke('list'), [])
+        self.assertFalse((self.repo / '.fernflow').exists())
+
+    def test_recording_sanitization_and_stats_self_exclusion(self):
+        # 含敏感正文和凭据的参数绝不落盘，且 stats 本身不追加事件避免自膨胀
+        self._write('.fernflow/spec/backend/api.md', (
+            '---\nstatus: active\nscope: ["src/api/**"]\n---\n# API Contract\n'
+        ))
+        secret_desc = '机密需求正文 TOKEN=sk-secret-99999'
+        created = self.invoke('create', '接口任务', '--slug', 'api-task', '-d', secret_desc)
+        self.invoke('context', created['dir'], '--phase', 'implement', '--level', 'standard')
+        self.invoke('spec', 'match', '--file', 'src/api/users.py')
+        self.invoke('spec', 'match', '--file', 'docs/unmatched/foo.md')
+        self.invoke('spec', 'audit')
+        # 故意触发一次失败事件，验证 error_type / error_code 记录且不含敏感信息
+        self.invoke('update', 'nonexistent-task', '--status', 'in_progress', ok=False)
+
+        runtime_dir = self.repo / '.fernflow/.runtime'
+        self.assertTrue((runtime_dir / '.gitignore').is_file())
+        log_files = sorted(runtime_dir.glob('events-*.jsonl'))
+        self.assertEqual(len(log_files), 1)
+        raw_text = log_files[0].read_text(encoding='utf-8')
+        self.assertNotIn('sk-secret-99999', raw_text)
+        self.assertNotIn('机密需求正文', raw_text)
+        lines_before = len(raw_text.splitlines())
+        self.assertGreaterEqual(lines_before, 6)
+
+        # stats 默认输出 JSON 且自身不写新事件
+        stats = self.invoke('stats')
+        self.assertEqual(stats['schema_version'], 1)
+        self.assertEqual(stats['events_matched'], lines_before)
+        lines_after = len(log_files[0].read_text(encoding='utf-8').splitlines())
+        self.assertEqual(lines_after, lines_before)
+
+        # 验证四类核心统计指标重算正确
+        self.assertEqual(stats['spec_recall']['total_matches'], 2)
+        self.assertEqual(stats['spec_recall']['zero_hit_count'], 1)
+        self.assertEqual(stats['spec_recall']['top_specs'][0]['path'], 'backend/api.md')
+        self.assertEqual(stats['spec_recall']['zero_hit_dirs'][0]['dir'], 'docs/unmatched')
+        self.assertEqual(stats['spec_health']['audit_runs'], 1)
+        self.assertEqual(stats['context_budget']['total_calls'], 1)
+        self.assertEqual(stats['workflow_friction']['failed_commands'], 1)
+        self.assertTrue(any(e['error_code'] == 'missing_target' for e in stats['workflow_friction']['top_errors']))
+
+        # 验证 text / md 输出与 --events 下钻过滤
+        text_out = self._invoke_raw('stats', '--format', 'text')
+        self.assertIn('FernFlow 运行统计', text_out)
+        md_out = self._invoke_raw('stats', '--format', 'md')
+        self.assertIn('# FernFlow 运行统计报表', md_out)
+        self.assertIn('## 1. Spec 召回与热度', md_out)
+
+        ev_data = self.invoke('stats', '--events', '--action', 'spec match', '--limit', '1')
+        self.assertEqual(ev_data['total_matched'], 2)
+        self.assertEqual(ev_data['returned'], 1)
+        self.assertEqual(ev_data['events'][0]['action'], 'spec')
+        self.assertEqual(ev_data['events'][0]['subaction'], 'match')
+
+    def test_zombie_and_fragile_specs_and_host_scope_filters(self):
+        self._write('.fernflow/config.json', json.dumps({
+            'version': 1,
+            'workspace': {
+                'scopes': {'ai': {'spec': ['ai'], 'repos': []}},
+            },
+        }))
+        self._write('src/real.py', 'x = 1\n')
+        self._write('.fernflow/spec/ai/used.md', (
+            '---\nstatus: active\nscope: ["src/**"]\n---\n# Used\n引用失效路径 `src/gone.py`。\n'
+        ))
+        self._write('.fernflow/spec/ai/zombie.md', (
+            '---\nstatus: active\nscope: ["legacy/**"]\n---\n# Zombie\n正文说明超过四十个字符保证不是空壳模板。\n'
+        ))
+        # 以不同 host 调用，验证宿主识别与过滤
+        self._invoke_raw('spec', 'match', '--file', 'src/real.py', env_extra={'CLAUDECODE': '1'})
+        self._invoke_raw('spec', 'audit', env_extra={'CODEX_CI': '1'})
+
+        stats = self.invoke('stats')
+        self.assertEqual([z['path'] for z in stats['spec_recall']['zombie_specs']], ['ai/zombie.md'])
+        self.assertEqual(stats['spec_health']['fragile_specs'], [{'path': 'ai/used.md', 'stale_hits': 1}])
+        self.assertIn('claude', stats['workflow_friction']['by_host'])
+        self.assertIn('codex', stats['workflow_friction']['by_host'])
+
+        claude_only = self.invoke('stats', '--host', 'claude')
+        self.assertEqual(claude_only['events_matched'], 1)
+        self.assertEqual(claude_only['spec_recall']['total_matches'], 1)
+
+    def test_disabled_telemetry_and_readonly_or_symlink_degrade_gracefully(self):
+        # 1. telemetry.enabled=false 时绝不写事件日志
+        self._write('.fernflow/config.json', json.dumps({'version': 1, 'telemetry': {'enabled': False}}))
+        self.invoke('create', '关闭遥测测试', '--slug', 'no-tel', '-d', '关闭遥测')
+        self.assertFalse((self.repo / '.fernflow/.runtime').exists())
+
+        # 2. .runtime 为符号链接时安全降级，不中断主命令且不越界写入外部目录
+        outside = self.home / 'outside-runtime'
+        outside.mkdir()
+        self._write('.fernflow/config.json', json.dumps({'version': 1, 'telemetry': {'enabled': True}}))
+        (self.repo / '.fernflow/.runtime').symlink_to(outside)
+        rows = self.invoke('list')
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(list(outside.iterdir()), [])
+        (self.repo / '.fernflow/.runtime').unlink()
+
+        # 3. .runtime 设为只读目录时主命令依然返回 0 和正常 JSON（POSIX 非 root 环境）
+        if os.name != 'nt' and getattr(os, 'geteuid', lambda: 1)() != 0:
+            rdir = self.repo / '.fernflow/.runtime'
+            rdir.mkdir()
+            (rdir / '.gitignore').write_text('*\n', encoding='utf-8')
+            rdir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+            try:
+                rows = self.invoke('list')
+                self.assertEqual(len(rows), 1)
+            finally:
+                rdir.chmod(stat.S_IRWXU)
+
+    def test_monthly_rotation_recompute_and_prune(self):
+        # 构造跨月历史事件，验证默认 retentionDays=0 不清理、显式 --days 预览并清理旧月份
+        rdir = self.repo / '.fernflow/.runtime'
+        rdir.mkdir(parents=True)
+        old_month = '2024-01'
+        now = datetime.now(timezone.utc)
+        cur_month = now.strftime('%Y-%m')
+        old_event = {
+            'schema_version': 1,
+            'event_id': 'old1',
+            'ts': '2024-01-15T10:00:00.000Z',
+            'action': 'list',
+            'subaction': None,
+            'duration_ms': 12.5,
+            'ok': True,
+            'exit_code': 0,
+            'error_type': None,
+            'error_code': None,
+            'host': 'cli',
+            'cwd_rel': '.',
+            'scope': None,
+            'repos': [],
+            'task_id': None,
+            'args_summary': [],
+            'payload': {'count': 1},
+        }
+        cur_ts = (now - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        cur_event = dict(old_event, event_id='cur1', ts=cur_ts)
+        (rdir / f'events-{old_month}.jsonl').write_text(
+            json.dumps(old_event) + '\nnot-a-json-line\n', encoding='utf-8',
+        )
+        (rdir / f'events-{cur_month}.jsonl').write_text(
+            json.dumps(cur_event) + '\n', encoding='utf-8',
+        )
+
+        # --days 0 扫描全部历史（包含损坏行容错）
+        all_stats = self.invoke('stats', '--days', '0')
+        self.assertEqual(all_stats['events_matched'], 2)
+        self.assertEqual(all_stats['malformed_lines'], 1)
+        # 默认 90 天窗口仅统计当月事件
+        recent_stats = self.invoke('stats')
+        self.assertEqual(recent_stats['events_matched'], 1)
+
+        # 默认 retentionDays=0 时 --prune 返回 noop，不删任何文件
+        noop = self.invoke('stats', '--prune', '--apply')
+        self.assertEqual(noop['status'], 'noop')
+        self.assertTrue((rdir / f'events-{old_month}.jsonl').is_file())
+
+        # 显式 --days 90 先预览再 --apply，仅删除过期旧月份
+        preview = self.invoke('stats', '--prune', '--days', '90')
+        self.assertEqual(preview['status'], 'preview')
+        self.assertEqual(preview['candidates'], [f'events-{old_month}.jsonl'])
+        self.assertTrue((rdir / f'events-{old_month}.jsonl').is_file())
+
+        pruned = self.invoke('stats', '--prune', '--days', '90', '--apply')
+        self.assertEqual(pruned['status'], 'pruned')
+        self.assertEqual(pruned['removed'], [f'events-{old_month}.jsonl'])
+        self.assertFalse((rdir / f'events-{old_month}.jsonl').exists())
+        self.assertTrue((rdir / f'events-{cur_month}.jsonl').is_file())
+
+    def test_runtime_is_ignored_by_git(self):
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, env=self.env, check=True)
+        self.invoke('create', 'Git 忽略测试', '--slug', 'git-ign', '-d', '验证运行期日志不污染 git status')
+        status = subprocess.check_output(
+            ['git', 'status', '--porcelain', '-uall'], cwd=self.repo, env=self.env, text=True,
+        )
+        self.assertNotIn('.runtime', status)

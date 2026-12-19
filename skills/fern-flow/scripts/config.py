@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from repos import is_remote_url, validate_repo_relpath, validate_scope_name
-from storage import UPGRADE_BACKUP_PREFIX, is_link, load_strict_json
+from storage import RUNTIME_DIR_NAME, UPGRADE_BACKUP_PREFIX, is_link, load_strict_json
 
 
 TRELLIS_CONFIG = ".trellis/fernflow.json"
@@ -34,6 +34,16 @@ _PUSH_DEFAULTS = {
     "protectedBranches": ["main", "master"],
     "remote": "origin",
     "setUpstream": True,
+}
+_TELEMETRY_DEFAULTS = {
+    "enabled": True,
+    "retentionDays": 0,
+}
+_SPEC_CONFIG_DEFAULTS = {
+    "maxLines": 400,
+    "maxBytes": 20480,
+    "staleDays": 180,
+    "maxPerDir": 20,
 }
 _VERIFY_CI_DEFAULTS = {
     "mode": "off",
@@ -69,6 +79,8 @@ class Config:
     stage_hooks: dict[str, list[dict[str, object]]]
     workspace: dict[str, object]
     push: dict[str, object]
+    telemetry: dict[str, object]
+    spec_config: dict[str, int]
     sources: dict[str, str]
     warnings: list[str]
 
@@ -76,6 +88,7 @@ class Config:
         """返回可直接序列化为 JSON 的配置快照。"""
         result = asdict(self)
         result["stageHooks"] = result.pop("stage_hooks")
+        result["specConfig"] = result.pop("spec_config")
         for key, enabled in result.pop("commits").items():
             result[key] = {"commit": enabled}
         for mode, policy in result.pop("update_spec").items():
@@ -101,10 +114,10 @@ def _has_fernflow(project: Path) -> bool:
     root = project / ".fernflow"
     if not root.exists():
         return False
-    # 安装器单独创建的忽略文件和备份不代表子仓另有任务库。保留空目录的旧标记语义。
+    # 安装器单独创建的忽略文件、升级备份和运行期遥测目录不代表子仓另有任务库。保留空目录的旧标记语义。
     if is_link(root.lstat()) or not (root / ".gitignore").is_file():
         return True
-    return any(p.name != ".gitignore" and not p.name.startswith(UPGRADE_BACKUP_PREFIX)
+    return any(p.name not in (".gitignore", RUNTIME_DIR_NAME) and not p.name.startswith(UPGRADE_BACKUP_PREFIX)
                for p in root.iterdir())
 
 
@@ -253,7 +266,8 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
         raise ValueError(f"不支持的配置版本：{path}")
     paths = data.get("paths", {})
     known_top = {"version", "root", "language", "trellis", "paths", "verify",
-                 "execution", "review", "stageHooks", "workspace", "push", *COMMIT_GROUPS}
+                 "execution", "review", "stageHooks", "workspace", "push",
+                 "telemetry", "spec", *COMMIT_GROUPS}
     unknown = data.keys() - known_top
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
@@ -330,6 +344,20 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
             raise ValueError(f"{path} 的 push 必须是仅支持 {', '.join(sorted(allowed_push))} 的 JSON 对象")
         for push_key, push_val in push.items():
             values[f"push.{push_key}"] = push_val
+    if "telemetry" in data:
+        telemetry = data["telemetry"]
+        allowed_tel = set(_TELEMETRY_DEFAULTS)
+        if not isinstance(telemetry, dict) or telemetry.keys() - allowed_tel:
+            raise ValueError(f"{path} 的 telemetry 必须是仅支持 {', '.join(sorted(allowed_tel))} 的 JSON 对象")
+        for tel_key, tel_val in telemetry.items():
+            values[f"telemetry.{tel_key}"] = tel_val
+    if "spec" in data:
+        spec_cfg = data["spec"]
+        allowed_spec = set(_SPEC_CONFIG_DEFAULTS)
+        if not isinstance(spec_cfg, dict) or spec_cfg.keys() - allowed_spec:
+            raise ValueError(f"{path} 的 spec 必须是仅支持 {', '.join(sorted(allowed_spec))} 的 JSON 对象")
+        for spec_key, spec_val in spec_cfg.items():
+            values[f"spec.{spec_key}"] = spec_val
     return values
 
 
@@ -362,6 +390,8 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     workspace_cfg: dict[str, object] = {"requireScope": False, "sharedSpec": [], "scopes": {}}
     push_cfg: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
                                    for k, v in _PUSH_DEFAULTS.items()}
+    telemetry_cfg: dict[str, object] = dict(_TELEMETRY_DEFAULTS)
+    spec_cfg: dict[str, int] = dict(_SPEC_CONFIG_DEFAULTS)
     sources.update({f"{group}.commit": "default" for group in commits})
     sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
     sources["verify.gate"] = "default"
@@ -372,6 +402,8 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     sources["workspace.requireScope"] = "default"
     sources["workspace.sharedSpec"] = "default"
     sources.update({f"push.{key}": "default" for key in push_cfg})
+    sources.update({f"telemetry.{key}": "default" for key in telemetry_cfg})
+    sources.update({f"spec.{key}": "default" for key in spec_cfg})
 
     def apply(fields: dict, source: str) -> None:
         nonlocal verify_gate
@@ -466,6 +498,20 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                     if not isinstance(value, bool):
                         raise ValueError(f"{source} 的 {key} 必须是布尔值")
                 push_cfg[push_key] = value
+            elif key.startswith("telemetry."):
+                tel_key = key.removeprefix("telemetry.")
+                if tel_key == "enabled":
+                    if not isinstance(value, bool):
+                        raise ValueError(f"{source} 的 {key} 必须是布尔值")
+                elif tel_key == "retentionDays":
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                        raise ValueError(f"{source} 的 {key} 必须是非负整数")
+                telemetry_cfg[tel_key] = value
+            elif key.startswith("spec."):
+                spec_key = key.removeprefix("spec.")
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                    raise ValueError(f"{source} 的 {key} 必须是正整数")
+                spec_cfg[spec_key] = value
             else:
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{source} 的 {key} 必须是非空字符串")
@@ -543,4 +589,5 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     }
     return Config(project, dirs["root"], tasks, spec, policy, values["language"],
                   commits, update_spec, verify_cfg, execution_cfg, review_cfg,
-                  stage_hooks, workspace_cfg, push_cfg, sources, warnings)
+                  stage_hooks, workspace_cfg, push_cfg, telemetry_cfg, spec_cfg,
+                  sources, warnings)
