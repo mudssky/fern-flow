@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### 新增
+
+- **多父仓历史任务无损合并导入（`task migrate import`）**：
+  - 新增 `task migrate import --from <源目录> [--from <源目录> ...] [--scope <目标scope>] [--repo-map <旧标识=子仓路径>] [--active-only] [--on-collision abort|skip] [--apply]`，支持将多个历史 Trellis/FernFlow 父仓（支持直接传入父仓根、`.trellis`/`.fernflow` 或 `tasks` 目录）的活跃与归档任务（`archive/<YYYY-MM>/`）合并入统一多仓工作区。
+  - **两阶段安全契约**：默认只读预演（不写目标盘、不改源目录），输出结构化汇总报告（`planned`/`skipped`/`repaired`/`collisions`/`warnings`）；显式传入 `--apply` 后以临时目录写入并原子落盘，执行后通过 `Catalog` 全量校验任务树。
+  - **6 类实战边界内置处理**：自动跳过模板任务目录（如 `00-bootstrap-guidelines`）；旧 `scope` 原样无损留存至 `meta.imported_from.original_scope`；支持自动扫描工作区子仓或经 `--repo-map` 推导合法 `repos`（跳过无法定位的非 Git 项并告警）；自动兼容修复畸形历史字段（如非字典 `meta`、非法 `status`、缺失 `title`/`createdAt`）；完整保持 `parent`/`children`/`depends_on` 引用与同批次重名碰撞检测（默认 `abort` 阻断，可选 `skip` 跳过）；拒绝源目录与目标目录中的符号链接、拒绝自导入与目标覆盖（幂等安全）。
+- **辅助能力**：
+  - `repos.discover_workspace_repos()` 支持递归扫描工作区子仓并脱敏 `origin` 远端用于迁移自动匹配；
+  - `telemetry` 事件参数解析补充 `--active-only` 布尔标志支持；`references/migrate-trellis.md` 同步补充多父仓合并导入指南。
+
+### 升级提示
+
+- 0.x 系列不会自动跨次版本换版。从 0.4.x 升级请手动运行 `npx fern-flow@latest install` 或 `npx fern-flow@latest update`。
+
 ## [0.4.0] - 2026-12-19
 
 ### 新增
@@ -98,7 +114,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.4.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.0...main
+[0.5.0]: https://www.npmjs.com/package/fern-flow/v/0.5.0
 [0.4.0]: https://www.npmjs.com/package/fern-flow/v/0.4.0
 [0.3.0]: https://www.npmjs.com/package/fern-flow/v/0.3.0
 [0.2.1]: https://www.npmjs.com/package/fern-flow/v/0.2.1
