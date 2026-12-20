@@ -54,12 +54,28 @@ task migrate import \
 - [x] **命令命名**：定为 `task migrate import`，与现有 `migrate trellis` / `migrate restore` 并列。
 - [x] **首版碰撞策略**：支持 `abort`（默认阻断）与 `skip`（跳过碰撞），首版不做自动加前缀改名，避免强行改写历史 `parent`/`children`/`depends_on` 引入隐蔽坏链。
 - [x] **迭代排期**：排在 v0.4.0（`runtime-telemetry` + `spec-hygiene`）之后作为后续独立迭代（v0.4.x / v0.5.0）推进。
-- [ ] 实施前再细化是否需要 `--manifest <json>` 批量声明文件格式。
+- [x] **批量声明格式**：首版以可重复 `--from <path>[=<scope>]` + `--repo-map <json>` + `--skip-dir` 覆盖全部多源批量导入场景，暂不额外引入 `--manifest`，保持 CLI 参数面精简。
 
 ## Acceptance Criteria
 
-- [ ] 定稿跨父仓导入命令的 CLI 参数、冲突策略、`repos` 推导规则与元数据保留规范。
-- [ ] 支持默认只读预演与 `--apply` 落盘，不修改源目录，拒绝符号链接，不覆盖目标已有任务（幂等安全）。
-- [ ] 覆盖上述全部 6 类实战边界（模板跳过、旧 `scope` 无损留存、`repos` 自动推导、旧字段兼容修复、父子引用保持、结构化预演报告）并具备完整单元测试。
-- [ ] 导入后的任务库经 `task validate` 及全量归档加载零报错、零意外告警。
-- [ ] 全程仅使用 Python 3.10+ 标准库，复用 FernFlow 现有 `repos.py` / `storage.py` / `catalog.py` 能力。
+- [x] 定稿跨父仓导入命令的 CLI 参数、冲突策略、`repos` 推导规则与元数据保留规范。
+- [x] 支持默认只读预演与 `--apply` 落盘，不修改源目录，拒绝符号链接，不覆盖目标已有任务（幂等安全）。
+- [x] 覆盖上述全部 6 类实战边界（模板跳过、旧 `scope` 无损留存、`repos` 自动推导、旧字段兼容修复、父子引用保持、结构化预演报告）并具备完整单元测试。
+- [x] 导入后的任务库经 `task validate` 及全量归档加载零报错、零意外告警。
+- [x] 全程仅使用 Python 3.10+ 标准库，复用 FernFlow 现有 `repos.py` / `storage.py` / `catalog.py` 能力。
+
+## Delivery & Verification Record（2026-12-20）
+
+- **新增/更新文件**：
+  - `skills/fern-flow/scripts/migrate_import.py`：两阶段 `build_import_plan` -> `apply_import_plan` 跨父仓合并导入引擎。
+  - `skills/fern-flow/scripts/repos.py`：新增 `discover_workspace_repos()` 只读扫描工作区嵌套 Git 子仓并复用 `read_git_remote()` 脱敏。
+  - `skills/fern-flow/scripts/storage.py`：暴露 `validate_record()` 复用单记录协议校验。
+  - `skills/fern-flow/scripts/task.py` & `telemetry.py`：接入 `task migrate import` 子命令与 `--active-only` 脱敏统计标志。
+  - `scripts/pack.py`：将 `scripts/migrate_import.py` 纳入受审公开运行文件白名单 `PUBLIC`。
+  - `skills/fern-flow/references/migrate-trellis.md`：补充 `task migrate import` 使用与安全护栏说明。
+  - `skills/fern-flow/tests/test_migrate_import.py`：覆盖全部 6 类实战边界、幂等重跑、`abort`/`skip` 碰撞策略、`--active-only`、白名单校验与符号链接/自导入防护。
+- **验证结果**：
+  - `python3 -B -m unittest discover -s skills/fern-flow/tests -v`：156 个测试全部通过（4 个 Trellis 外部互操作测试跳过）。
+  - `python3 -B -m unittest discover -s scripts -v`：12 个测试全部通过（含离线打包、文件集合校验与敏感信息扫描）。
+- **规范回检**：规范无需更新（`task.py spec match --git-diff` 返回 `matched: []`）。
+

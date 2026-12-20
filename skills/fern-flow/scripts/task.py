@@ -122,6 +122,19 @@ def parser() -> argparse.ArgumentParser:
                                           help='预览或从归档备份恢复原 Trellis 配置')
     mig_restore.add_argument('--backup', help='备份目录名（仅有一个备份时可省略）')
     mig_restore.add_argument('--apply', action='store_true', help='执行恢复落盘（省略时仅预览）')
+    mig_import = migrate_cmds.add_parser('import', allow_abbrev=False,
+                                         help='预览或执行将多个历史 Trellis/FernFlow 父仓任务合并导入当前工作区')
+    mig_import.add_argument('--from', dest='sources', action='append', required=True,
+                            help='待导入源路径，可重复；支持 <path> 或 <path>=<scope> 形式')
+    mig_import.add_argument('--scope', help='默认目标 scope（当 --from 未通过 <path>=<scope> 单独指定时生效）')
+    mig_import.add_argument('--active-only', action='store_true', help='仅导入活跃任务，跳过 archive/YYYY-MM/ 历史归档')
+    mig_import.add_argument('--repo-map', type=Path,
+                            help='可选 JSON 仓库别名映射文件（如 {"old-alias": "apps/new-repo"}），与工作区自动扫描结果合并')
+    mig_import.add_argument('--skip-dir', action='append', default=[],
+                            help='额外跳过的模板或空壳目录名，可重复（默认跳过 00-bootstrap-guidelines）')
+    mig_import.add_argument('--on-collision', choices=['abort', 'skip'], default='abort',
+                            help='同批次跨源同名碰撞策略：abort 默认阻断落盘，skip 保留先出现源并跳过后续碰撞项')
+    mig_import.add_argument('--apply', action='store_true', help='执行导入落盘（省略时仅只读预演）')
     spec = sub('spec', help='Spec 生命周期治理：按范围召回、只读体检与归档')
     spec_cmds = spec.add_subparsers(dest='spec_action', required=True)
     spec_match = spec_cmds.add_parser('match', allow_abbrev=False,
@@ -171,6 +184,9 @@ def _dispatch(cfg, args: argparse.Namespace):
         from telemetry import run_stats
         return run_stats(cfg, args)
     if args.action == 'migrate':
+        if args.migrate_action == 'import':
+            from migrate_import import import_tasks
+            return import_tasks(cfg, args)
         from migrate import migrate_trellis, restore_trellis
         if args.migrate_action == 'trellis':
             return migrate_trellis(cfg, args)

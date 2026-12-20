@@ -193,7 +193,7 @@ def _summarize_args(args) -> list[str]:
         ('verified', '--verified'), ('detach', '--detach'), ('clear_deps', '--clear-deps'),
         ('clear_scope', '--clear-scope'), ('clear_repos', '--clear-repos'),
         ('include_completed', '--include-completed'), ('include_modified', '--include-modified'),
-        ('update_index', '--update-index'),
+        ('update_index', '--update-index'), ('active_only', '--active-only'),
     )
     for attr, flag in bool_flags:
         if getattr(args, attr, False):

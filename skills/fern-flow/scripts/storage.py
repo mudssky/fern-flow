@@ -110,6 +110,11 @@ def _validated(record: dict) -> dict:
     return data
 
 
+def validate_record(record: dict) -> dict:
+    """校验并返回规范化后的单条任务记录（供迁移导入等模块复用协议检查）。"""
+    return _validated(record)
+
+
 def new_task(title: str, slug: str, description: str, *, parent: str | None = None,
              priority: str = 'P2', creator: str = 'fernflow',
              scope: str | None = None,

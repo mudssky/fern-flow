@@ -388,3 +388,40 @@ def check_repo_drift(project: Path, entry: dict[str, str | None]) -> str | None:
         if live and rec_canon and live_canon and rec_canon != live_canon:
             return f'仓库远端发生漂移：{path}（记录为 {remote}，当前为 {live}）'
     return None
+
+
+_DISCOVER_SKIP_DIRS = frozenset({
+    '.git', '.fernflow', '.trellis', 'node_modules', 'dist', 'build',
+    '__pycache__', '.venv', 'venv', '.tox', '.mypy_cache', '.pytest_cache',
+})
+
+
+def discover_workspace_repos(project: Path, *, max_depth: int = 4) -> list[dict[str, str | None]]:
+    """只读扫描工作区内的嵌套 Git 子仓（拒绝跟随符号链接），返回去重后的 {path, remote} 列表。"""
+    project_res = project.resolve()
+    discovered: list[dict[str, str | None]] = []
+
+    def _walk(directory: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in _DISCOVER_SKIP_DIRS or entry.name.startswith('.'):
+                continue
+            try:
+                info = entry.lstat()
+            except OSError:
+                continue
+            if is_link(info) or not stat.S_ISDIR(info.st_mode):
+                continue
+            if _has_git_marker(entry):
+                rel = entry.relative_to(project_res).as_posix()
+                discovered.append({'path': rel, 'remote': read_git_remote(entry)})
+                continue
+            _walk(entry, depth + 1)
+
+    _walk(project_res, 1)
+    return dedupe_repos(discovered)
