@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-20
+
+### 变更
+
+- **升级备份统一收口至 `<root>/.backup/` 目录并启用双层 `.gitignore`**：
+  - 实际换版产生的旧技能副本统一保存至 `<root>/.backup/fern-flow-<旧版本>-<时间戳>/`（复用 `.trellis` 时为 `.trellis/.backup/`），避免数据根下平铺堆积备份目录；全新安装或同版重复安装时不提前建空 `.backup/`。
+  - 安装与换版自动在数据根 `.gitignore` 中补齐 `/.backup/`（同时保留 `/.fern-flow.backup-*/` 兼容历史旧备份）与 `/.runtime/`，并在首次产生备份时于 `<root>/.backup/.gitignore` 写入 `*` 实现自忽略；拒绝 `.backup` 或其 `.gitignore` 为符号链接。
+  - 子仓空目录探测同步忽略 `.backup/`，避免仅含 `.gitignore`、`.backup/` 和 `.runtime/` 的子仓 `.fernflow/` 遮蔽父仓统一任务库。
+
 ## [0.5.1] - 2026-12-20
 
 ### 新增
@@ -123,7 +132,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.1...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.2...main
+[0.5.2]: https://www.npmjs.com/package/fern-flow/v/0.5.2
 [0.5.1]: https://www.npmjs.com/package/fern-flow/v/0.5.1
 [0.5.0]: https://www.npmjs.com/package/fern-flow/v/0.5.0
 [0.4.0]: https://www.npmjs.com/package/fern-flow/v/0.4.0
