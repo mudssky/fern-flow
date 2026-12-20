@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-20
+
+### 新增
+
+- **跨 CLI 通用本地遥测双轨接入（`cli-telemetry`）**：
+  - 在 `skills/fern-flow/scripts/cli_telemetry.py` 内置零第三方依赖的单文件 Python SDK（仅用标准库），按月写入脱敏后的通用命令行调用事件（耗时、退出码、输出字节与估算 Token、Agent 宿主/模型归因、仅记录参数名），与项目内 `.fernflow/.runtime/` 领域遥测双轨并行、互不干扰。
+  - 自动在遥测目录维护声明式 `dashboard.json` 插件清单并在首次写入时登记至用户级 `registry.json`，可直接被 `cli-telemetry serve` 统一本地看板零配置发现与展示。
+  - 支持 `--no-telemetry`、`DO_NOT_TRACK=1`、`CLI_TELEMETRY_DISABLED=1`、`FERN_FLOW_TELEMETRY_DISABLED=1` 关闭上报，以及通过 `FERN_FLOW_TELEMETRY_DIR` 自定义落盘目录；写入失败时静默降级，不阻塞主命令。
+
 ## [0.5.0] - 2026-12-20
 
 ### 新增
@@ -114,7 +123,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.1...main
+[0.5.1]: https://www.npmjs.com/package/fern-flow/v/0.5.1
 [0.5.0]: https://www.npmjs.com/package/fern-flow/v/0.5.0
 [0.4.0]: https://www.npmjs.com/package/fern-flow/v/0.4.0
 [0.3.0]: https://www.npmjs.com/package/fern-flow/v/0.3.0
