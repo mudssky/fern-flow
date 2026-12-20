@@ -236,13 +236,14 @@ class ConfigTests(unittest.TestCase):
             config.resolve(self.project)
 
     def test_telemetry_and_spec_config_and_runtime_empty_detection(self):
-        # 仅有 .gitignore 与 .runtime/ 的子仓 .fernflow 目录不得被误判为独立任务库
+        # 仅有 .gitignore、.backup/ 与 .runtime/ 的子仓 .fernflow 目录不得被误判为独立任务库
         parent_tasks = self.project / '.fernflow/tasks'
         parent_tasks.mkdir(parents=True)
         child = self.project / 'apps/web'
         (child / '.git').mkdir(parents=True)
         (child / '.fernflow/.runtime').mkdir(parents=True)
-        (child / '.fernflow/.gitignore').write_text('/.runtime/\n', encoding='utf-8')
+        (child / '.fernflow/.backup').mkdir(parents=True)
+        (child / '.fernflow/.gitignore').write_text('/.backup/\n/.runtime/\n', encoding='utf-8')
         discovered = config.resolve(child)
         self.assertEqual(discovered.project, self.project)
 

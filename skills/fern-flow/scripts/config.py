@@ -6,7 +6,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from repos import is_remote_url, validate_repo_relpath, validate_scope_name
-from storage import RUNTIME_DIR_NAME, UPGRADE_BACKUP_PREFIX, is_link, load_strict_json
+from storage import (
+    RUNTIME_DIR_NAME,
+    UPGRADE_BACKUP_DIR_NAME,
+    UPGRADE_BACKUP_PREFIX,
+    is_link,
+    load_strict_json,
+)
 
 
 TRELLIS_CONFIG = ".trellis/fernflow.json"
@@ -114,10 +120,11 @@ def _has_fernflow(project: Path) -> bool:
     root = project / ".fernflow"
     if not root.exists():
         return False
-    # 安装器单独创建的忽略文件、升级备份和运行期遥测目录不代表子仓另有任务库。保留空目录的旧标记语义。
+    # 安装器单独创建的忽略文件、升级备份目录/旧备份和运行期遥测目录不代表子仓另有任务库。保留空目录的旧标记语义。
     if is_link(root.lstat()) or not (root / ".gitignore").is_file():
         return True
-    return any(p.name not in (".gitignore", RUNTIME_DIR_NAME) and not p.name.startswith(UPGRADE_BACKUP_PREFIX)
+    return any(p.name not in (".gitignore", RUNTIME_DIR_NAME, UPGRADE_BACKUP_DIR_NAME)
+               and not p.name.startswith(UPGRADE_BACKUP_PREFIX)
                for p in root.iterdir())
 
 

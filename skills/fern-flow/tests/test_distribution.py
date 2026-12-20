@@ -70,8 +70,9 @@ class DistributionTests(Project):
         (self.source / 'scripts/task.py').write_bytes(files['scripts/task.py'])
         (self.home / 'package/package.json').write_bytes(meta)
         backup = dist.install(self.target, self.source, '1.1.0')
-        self.assertEqual(backup.parent, self.repo / '.fernflow')
-        self.assertTrue(backup.name.startswith('.fern-flow.backup-'))
+        self.assertEqual(backup.parent, self.repo / '.fernflow/.backup')
+        self.assertTrue(backup.name.startswith('fern-flow-1.0.0-'))
+        self.assertEqual((backup.parent / '.gitignore').read_bytes(), b'*\n')
         self.assertEqual(dist._installed(backup)['version'], '1.0.0')
         self.assertEqual(dist.inspect_install(self.target), '1.1.0')
         self.assertIsNone(dist.install(self.target, self.source, '1.1.0'))
@@ -84,14 +85,19 @@ class DistributionTests(Project):
         self.install()
         root = self.repo / '.fernflow'
         ignore = root / '.gitignore'
-        self.assertEqual(ignore.read_bytes(), b'/.fern-flow.backup-*/\n/.runtime/\n')
+        self.assertEqual(ignore.read_bytes(), b'/.backup/\n/.fern-flow.backup-*/\n/.runtime/\n')
         self.assertEqual(list(root.iterdir()), [ignore])
         # 模拟旧项目已有未以换行结尾的自定义规则。
         original = b'# local\r\n/local/'
         ignore.write_bytes(original)
         backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
-        self.assertEqual(ignore.read_bytes(), original + b'\r\n/.fern-flow.backup-*/\r\n/.runtime/\r\n')
-        self.assertIn('/.fern-flow.backup-*/', git('check-ignore', '-v', str(backup / 'SKILL.md')))
+        self.assertEqual(backup.parent, root / '.backup')
+        self.assertEqual(
+            ignore.read_bytes(),
+            original + b'\r\n/.backup/\r\n/.fern-flow.backup-*/\r\n/.runtime/\r\n',
+        )
+        self.assertEqual((backup.parent / '.gitignore').read_bytes(), b'*\n')
+        self.assertIn('/.backup/', git('check-ignore', '-v', str(backup / 'SKILL.md')))
         self.assertIn('/.runtime/', git('check-ignore', '-v', str(root / '.runtime/events-2026-12.jsonl')))
         paths = ['tasks/archive/2026-01/example/prd.md', 'spec/index.md', 'config.json']
         for name in paths:
@@ -99,9 +105,13 @@ class DistributionTests(Project):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         for output in (git('status', '--porcelain', '-uall'), git('add', '--dry-run', '.')):
+            self.assertNotIn('.backup', output)
             self.assertNotIn(backup.name, output)
             for name in ['.gitignore', *paths]:
                 self.assertIn('.fernflow/' + name, output)
+        # 即使上层 .fernflow/.gitignore 被移除，.backup/.gitignore 仍自忽略备份内容。
+        ignore.unlink()
+        self.assertIn('*', git('check-ignore', '-v', str(backup / 'SKILL.md')))
         self.assertEqual(git('ls-files'), '')
 
     def test_repeat_install_repairs_missing_rule_without_creating_backups(self):
@@ -111,7 +121,7 @@ class DistributionTests(Project):
         self.install()
         with patch.object(dist, 'atomic_replace', side_effect=AssertionError('重复写入')):
             self.install()
-        self.assertEqual(ignore.read_bytes(), b'# custom\n/.fern-flow.backup-*/\n/.runtime/\n')
+        self.assertEqual(ignore.read_bytes(), b'# custom\n/.backup/\n/.fern-flow.backup-*/\n/.runtime/\n')
         self.assertEqual(list(ignore.parent.iterdir()), [ignore])
 
     def test_nested_install_with_trellis_keeps_backups_local(self):
@@ -121,8 +131,12 @@ class DistributionTests(Project):
         self.target = nested / '.agents/skills/fern-flow'
         self.install()
         backup = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
-        self.assertEqual(backup.parent, nested / '.trellis')
-        self.assertEqual((nested / '.trellis/.gitignore').read_bytes(), b'/.fern-flow.backup-*/\n/.runtime/\n')
+        self.assertEqual(backup.parent, nested / '.trellis/.backup')
+        self.assertEqual(
+            (nested / '.trellis/.gitignore').read_bytes(),
+            b'/.backup/\n/.fern-flow.backup-*/\n/.runtime/\n',
+        )
+        self.assertEqual((nested / '.trellis/.backup/.gitignore').read_bytes(), b'*\n')
         self.assertFalse((self.repo / '.fernflow').exists())
         self.assertFalse((nested / '.fernflow').exists())
         cfg = self.invoke('--project', nested, 'config', 'current')
@@ -138,12 +152,13 @@ class DistributionTests(Project):
         (self.repo / '.fernflow.json').write_text(
             '{"root":"team/flow","paths":{"tasks":"work/items","spec":"guides"}}')
         first = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
-        self.assertEqual(first.parent, self.repo / 'team/flow')
+        self.assertEqual(first.parent, self.repo / 'team/flow/.backup')
         with patch.dict(os.environ, FERNFLOW_ROOT='local/data'):
             second = dist.replace_from_tarball(self.target, _tar('1.2.0'), '1.2.0')
-            self.assertEqual(second.parent, self.repo / 'local/data')
+            self.assertEqual(second.parent, self.repo / 'local/data/.backup')
         for backup in (first, second):
             self.assertTrue((backup.parent / '.gitignore').is_file())
+            self.assertTrue((backup.parent.parent / '.gitignore').is_file())
         for path in ('.fernflow', 'work', 'guides'):
             self.assertFalse((self.repo / path).exists())
 
@@ -156,7 +171,7 @@ class DistributionTests(Project):
         self.assertFalse((self.repo / '.fernflow').exists())
         self.assertFalse((self.repo / '.trellis/.gitignore').exists())
         saved = dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0', trellis='spec-only')
-        self.assertEqual(saved.parent, self.repo / '.fernflow')
+        self.assertEqual(saved.parent, self.repo / '.fernflow/.backup')
         self.assertFalse((self.repo / '.trellis/.gitignore').exists())
 
     def test_custom_backup_root_cannot_escape_or_modify_installed_files(self):
@@ -181,8 +196,8 @@ class DistributionTests(Project):
 
     def test_existing_backup_is_never_replaced(self):
         self.install()
-        saved = self.repo / '.fernflow/.fern-flow.backup-fixed'
-        saved.mkdir()
+        saved = self.repo / '.fernflow/.backup/fern-flow-1.0.0-fixed'
+        saved.mkdir(parents=True)
         with patch.object(dist, 'datetime') as clock:
             clock.now.return_value.strftime.return_value = 'fixed'
             with self.assertRaisesRegex(ValueError, '备份路径'):
@@ -209,6 +224,20 @@ class DistributionTests(Project):
         with self.assertRaises(ValueError):
             dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
         ignore.unlink()
+        # .backup 本身为符号链接时必须拒绝写入
+        backup_dir = root / '.backup'
+        backup_dir.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        self.assertEqual(list(outside.iterdir()), [])
+        backup_dir.unlink()
+        # .backup/.gitignore 为符号链接时同样拒绝
+        backup_dir.mkdir()
+        (backup_dir / '.gitignore').symlink_to(outside / 'missing')
+        with self.assertRaises(ValueError):
+            dist.replace_from_tarball(self.target, _tar('1.1.0'), '1.1.0')
+        shutil.rmtree(backup_dir)
+        ignore.unlink(missing_ok=True)
         root.rmdir()
         root.symlink_to(outside, target_is_directory=True)
         with self.assertRaises(ValueError):

@@ -17,6 +17,8 @@ from pathlib import Path
 from config import TrellisChoiceRequired, resolve
 from storage import (
     RUNTIME_DIR_NAME,
+    UPGRADE_BACKUP_DIR_NAME,
+    UPGRADE_BACKUP_ENTRY_PREFIX,
     UPGRADE_BACKUP_PREFIX,
     atomic_replace,
     check_name,
@@ -188,8 +190,26 @@ def _prepare_backups(target: Path, root_arg: str | None, trellis: str | None, *,
     if is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise ValueError(f'备份目录不能是链接或非目录：{root}')
 
-    ensure_gitignore_rules(root, (f'/{UPGRADE_BACKUP_PREFIX}*/'.encode(), f'/{RUNTIME_DIR_NAME}/'.encode()))
-    return root
+    ensure_gitignore_rules(
+        root,
+        (
+            f'/{UPGRADE_BACKUP_DIR_NAME}/'.encode(),
+            f'/{UPGRADE_BACKUP_PREFIX}*/'.encode(),
+            f'/{RUNTIME_DIR_NAME}/'.encode(),
+        ),
+    )
+    if not replacing:
+        return root
+    backup_dir = root / UPGRADE_BACKUP_DIR_NAME
+    try:
+        binfo = backup_dir.lstat()
+    except FileNotFoundError:
+        backup_dir.mkdir()
+        binfo = backup_dir.lstat()
+    if is_link(binfo) or not stat.S_ISDIR(binfo.st_mode):
+        raise ValueError(f'备份目录不能是链接或非目录：{backup_dir}')
+    ensure_gitignore_rules(backup_dir, (b'*',))
+    return backup_dir
 
 
 def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None,
@@ -217,9 +237,10 @@ def _stage(target: Path, files: dict[str, bytes], meta: dict, old: dict | None,
             return
         if _installed(target, allow_legacy=True) != old:
             raise ValueError('安装副本已变化')
-        # 备份放在 skills 扫描范围外。切换完成前保留固定中转路径，供中断恢复。
+        # 备份放在 skills 扫描范围外的 .backup/ 目录。切换完成前保留固定中转路径，供中断恢复。
         assert backup_root is not None
-        saved = backup_root / (UPGRADE_BACKUP_PREFIX + datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f'))
+        stamp = datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f')
+        saved = backup_root / f'{UPGRADE_BACKUP_ENTRY_PREFIX}{old["version"]}-{stamp}'
         if saved.exists() or saved.is_symlink():
             raise ValueError(f'备份路径已被占用：{saved}')
         target.rename(backup)
