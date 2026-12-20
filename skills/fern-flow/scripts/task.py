@@ -19,6 +19,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument('--project', type=Path, help='显式选择项目根，不向上搜索')
     cli.add_argument('--root', help='数据根，相对于项目')
     cli.add_argument('--trellis', choices=['ask', 'reuse', 'spec-only', 'ignore'])
+    cli.add_argument('--no-telemetry', action='store_true', help='本次执行禁用跨工具 CLI 遥测写入')
     commands = cli.add_subparsers(dest='action', required=True)
 
     def sub(name: str, **kwargs) -> argparse.ArgumentParser:
@@ -288,19 +289,138 @@ def execute(args: argparse.Namespace):
     return result
 
 
+_FERN_FLOW_DASHBOARD_MANIFEST = {
+    'schema': 1,
+    'app': 'fern-flow',
+    'title': 'FernFlow Workflow CLI Telemetry',
+    'description': 'Cross-project FernFlow CLI invocations, context token volume, and command hotspots.',
+    'cards': [
+        {
+            'id': 'avg_item_count',
+            'title': '平均返回条目数',
+            'extra_key': 'item_count',
+            'aggregation': 'avg',
+        },
+        {
+            'id': 'p95_item_count',
+            'title': 'P95 条目数',
+            'extra_key': 'item_count',
+            'aggregation': 'p95',
+        },
+        {
+            'id': 'top_context_level',
+            'title': '常用上下文级别',
+            'extra_key': 'level',
+            'aggregation': 'top_value',
+        },
+    ],
+    'charts': [
+        {
+            'id': 'context_phase_dist',
+            'title': '工作阶段分布',
+            'type': 'bar',
+            'extra_key': 'phase',
+            'metric': 'count',
+            'limit': 6,
+        },
+    ],
+    'filters': [
+        {
+            'id': 'context_full',
+            'label': '仅看 full 上下文',
+            'extra_key': 'level',
+            'value': 'full',
+        },
+    ],
+    'event_columns': [
+        {'key': 'item_count', 'label': '条目数', 'format': 'number'},
+        {'key': 'phase', 'label': '阶段', 'format': 'text'},
+    ],
+}
+
+
+def _cli_cmd_name(parsed: argparse.Namespace) -> str:
+    action = str(getattr(parsed, 'action', '') or 'root')
+    for attr in ('spec_action', 'migrate_action'):
+        sub = getattr(parsed, attr, None)
+        if sub:
+            return f'{action} {sub}'
+    return action
+
+
+def _cli_flag_names(parsed: argparse.Namespace) -> list[str]:
+    names: list[str] = []
+    skip = {'action', 'spec_action', 'migrate_action', 'name', 'target', 'kind', 'query', 'message'}
+    for k, v in vars(parsed).items():
+        if k in skip or v is None or v is False or v == [] or v == '':
+            continue
+        names.append(k.replace('_', '-'))
+    return names
+
+
+def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> None:
+    if isinstance(result, list):
+        sess.record_extra('item_count', len(result))
+    elif isinstance(result, dict):
+        if 'checked' in result and isinstance(result['checked'], list):
+            sess.record_extra('item_count', len(result['checked']))
+        elif 'batches' in result and isinstance(result['batches'], list):
+            sess.record_extra('item_count', len(result['batches']))
+        elif 'specs' in result and isinstance(result['specs'], list):
+            sess.record_extra('item_count', len(result['specs']))
+    if getattr(parsed, 'action', None) == 'context':
+        if getattr(parsed, 'level', None):
+            sess.record_extra('level', str(parsed.level))
+        if getattr(parsed, 'phase', None):
+            sess.record_extra('phase', str(parsed.phase))
+    if getattr(parsed, 'project', None):
+        sess.workspace_path = str(parsed.project)
+    else:
+        sess.workspace_path = os.getcwd()
+
+
+def _ensure_cli_dashboard_manifest(*, flag_disable: bool = False) -> None:
+    try:
+        import cli_telemetry
+        if cli_telemetry.resolve_mode('fern-flow', flag_disable=flag_disable) != 'enabled':
+            return
+        target_dir, _ = cli_telemetry.resolve_app_dir('fern-flow')
+        if not (target_dir / 'dashboard.json').exists():
+            cli_telemetry.write_dashboard_manifest(target_dir, _FERN_FLOW_DASHBOARD_MANIFEST)
+    except Exception:
+        pass
+
+
 def main(args: argparse.Namespace | None = None) -> int:
     """成功输出 JSON（或已格式化的 text/md）并返回 0；操作失败返回 1，参数错误返回 2。"""
-    try:
-        result = execute(args or parser().parse_args())
-        from telemetry import RawOutput
-        if isinstance(result, RawOutput):
-            print(str(result))
-        else:
-            print(json.dumps(result, ensure_ascii=False, default=str))
-        return 0
-    except (ValueError, OSError) as exc:
-        print(f'FernFlow: {exc}', file=sys.stderr)
-        return 1
+    parsed = args or parser().parse_args()
+    import cli_telemetry
+    no_tel = bool(getattr(parsed, 'no_telemetry', False))
+
+    with cli_telemetry.track_command(
+        'fern-flow',
+        _cli_cmd_name(parsed),
+        flags=_cli_flag_names(parsed),
+        flag_disable=no_tel,
+    ) as sess:
+        try:
+            result = execute(parsed)
+            _populate_cli_extra(sess, parsed, result)
+            from telemetry import RawOutput
+            if isinstance(result, RawOutput):
+                print(str(result))
+            else:
+                print(json.dumps(result, ensure_ascii=False, default=str))
+            if getattr(parsed, 'action', None) != 'stats':
+                _ensure_cli_dashboard_manifest(flag_disable=no_tel)
+            return 0
+        except (ValueError, OSError) as exc:
+            sess.exit_code = 1
+            sess.error_kind = 'runtime'
+            if getattr(parsed, 'project', None):
+                sess.workspace_path = str(parsed.project)
+            print(f'FernFlow: {exc}', file=sys.stderr)
+            return 1
 
 
 if __name__ == '__main__':
