@@ -5,7 +5,14 @@ from pathlib import Path
 
 from relations import delivered, deps, validate
 from repos import check_repo_drift, match_repo_query
-from storage import ARCHIVE_MONTH_RE, TASK_DIR_RE, check_name, is_link, read_task
+from storage import (
+    ARCHIVE_MONTH_RE,
+    TASK_DIR_RE,
+    check_name,
+    format_close_trailer,
+    is_link,
+    read_task,
+)
 
 
 def task_repos(record: dict) -> list[dict[str, str | None]]:
@@ -126,16 +133,24 @@ class Catalog:
         record = self.records[name]
         children = record['children']
         done = sum(k in self.records and delivered(self.records[k]) for k in children)
+        ff = record.get('meta', {}).get('fernflow', {})
+        ext_ref = ff.get('external_ref')
         return {'dir': name, 'title': record['title'], 'status': record['status'],
                 'scope': record.get('scope'), 'repos': task_repos(record),
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),
-                'resolution': record.get('meta', {}).get('fernflow', {}).get('resolution')}
+                'resolution': ff.get('resolution'),
+                'roadmap': ff.get('roadmap'),
+                'milestone': ff.get('milestone'),
+                'checkpoint': ff.get('checkpoint'),
+                'external_ref': dict(ext_ref) if isinstance(ext_ref, dict) else None,
+                'close_trailer': format_close_trailer(ext_ref)}
 
     def listing(self, history: bool, tree: bool, pending_archive: bool = False,
-                *, scope: str | None = None, repo: str | None = None) -> list[dict]:
-        """可按树形顺序附带深度，支持按 scope 与具体 Git 仓库筛选。"""
+                *, scope: str | None = None, repo: str | None = None,
+                roadmap: str | None = None) -> list[dict]:
+        """可按树形顺序附带深度，支持按 scope、具体 Git 仓库与路线图筛选。"""
         if history:
             self.load_history()
         keys = self.archived & self.records.keys() if history else self.records.keys() - self.archived
@@ -151,6 +166,12 @@ class Catalog:
             keys = {
                 k for k in keys
                 if any(match_repo_query(entry, repo) for entry in task_repos(self.records[k]))
+            }
+        if roadmap is not None:
+            want_rm = check_name(roadmap)
+            keys = {
+                k for k in keys
+                if self.records[k].get('meta', {}).get('fernflow', {}).get('roadmap') == want_rm
             }
         if not tree:
             return [self.summary(k) for k in sorted(keys)]

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mudssky/fern-flow/spec/roadmap-v1.schema.json",
+  "title": "FernFlow Roadmap v1",
+  "description": "Language-neutral schema for .fernflow/roadmaps/<slug>/roadmap.json consumed by FernFlow (writer) and read-only multi-source workbenches.",
+  "type": "object",
+  "required": ["schema", "id", "title", "status", "checkpoint_policy", "milestones"],
+  "properties": {
+    "schema": {
+      "type": "integer",
+      "const": 1,
+      "description": "Contract schema version."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Directory slug uniquely identifying the roadmap."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "completed", "archived"]
+    },
+    "scope": {
+      "type": ["string", "null"],
+      "description": "Optional workspace scope identifier."
+    },
+    "naming": {
+      "type": "string",
+      "enum": ["version", "cycle", "release", "custom"],
+      "default": "version",
+      "description": "Built-in naming convention for roadmap and milestone IDs."
+    },
+    "checkpoint_policy": {
+      "type": "string",
+      "enum": ["task", "milestone", "release", "manual"],
+      "default": "milestone",
+      "description": "Default human acceptance gate cadence when running batch execution plans."
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date"
+    },
+    "external_ref": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/externalRef" }
+      ]
+    },
+    "milestones": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/milestone" }
+    }
+  },
+  "$defs": {
+    "externalRef": {
+      "type": "object",
+      "required": ["provider", "kind", "ref"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["github", "gitlab", "gitea", "generic"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["issue", "epic", "milestone"]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical short reference such as owner/repo#42, group/proj%v0.3, or group&7."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "close_on_merge": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "milestone": {
+      "type": "object",
+      "required": ["id", "title", "tasks"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_version": {
+          "type": ["string", "null"],
+          "description": "Optional release version label such as v0.3.0."
+        },
+        "acceptance": {
+          "type": "string",
+          "default": ""
+        },
+        "checkpoint": {
+          "type": ["string", "null"],
+          "enum": ["review", "none", null],
+          "description": "Optional milestone-level checkpoint override."
+        },
+        "external_ref": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/externalRef" }
+          ]
+        },
+        "tasks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Ordered FernFlow task directory names (active or archived)."
+        }
+      }
+    }
+  }
+}

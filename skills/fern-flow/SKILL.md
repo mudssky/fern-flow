@@ -1,6 +1,6 @@
 ---
 name: fern-flow
-description: 面向编程 Agent 的轻量任务驱动开发工作流。Use when 用户点名 FernFlow、建开发任务、把方案落盘、拆分需求、查看或继续任务、按计划实施、验收归档、恢复计划、初始化或沉淀项目规范、从 Trellis 迁移到 FernFlow。普通编码不自动建项。
+description: 面向编程 Agent 的轻量任务驱动开发工作流。Use when 用户点名 FernFlow、规划路线图或里程碑、按路线图拆任务分批执行、建开发任务、把方案落盘、拆分需求、查看或继续任务、按计划实施、验收归档、恢复计划、初始化或沉淀项目规范、从 Trellis 迁移到 FernFlow。普通编码不自动建项。
 compatibility: Python 3.10+ 标准库；本地提交需 Git。
 ---
 
@@ -17,7 +17,8 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 ## 按需读取
 
 - 讨论、建项、改范围 → [Brainstorm](references/brainstorm.md)。讨论或只问现状不写盘，保存不等于开工。
-- 查询 → `task list --tree`，历史加 `--archived`，待归档加 `--pending-archive`。只展示，不追问。
+- 路线图与外部 Issue 关联 → [Roadmap](references/roadmap.md)（`task roadmap create / add-milestone / add-task / move-task / show`、`task create --external-ref / --from-issue`、`task plan --roadmap <id>`）。
+- 查询 → `task list --tree`，历史加 `--archived`，待归档加 `--pending-archive`，按路线图加 `--roadmap <id>`。只展示，不追问。
 - 继续 → 核对本会话目标或从列表消歧，读 `task context ID --level brief`（按阶段看正文用 `--phase`，需完整正文加 `--level full`）。规划未获批继续讨论，实施中按原范围续做，待归档转 Finish。切换话题不沿用旧任务。
 - 获准开发 → [Implement](references/implement.md)，按需运行 `task verify <任务>` 留证，验收通过默认分批本地提交。
 - 独立审查与阶段挂钩 → [Review](references/review.md)（`task context <任务> --phase review`、`task plan`）。

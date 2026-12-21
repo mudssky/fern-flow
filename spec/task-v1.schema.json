@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mudssky/fern-flow/spec/task-v1.schema.json",
+  "title": "FernFlow Task v1",
+  "description": "Language-neutral schema for .fernflow/tasks/<dir>/task.json, backward-compatible with Trellis task records and extended under meta.fernflow.",
+  "type": "object",
+  "required": ["id", "title", "status"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "status": { "type": "string", "enum": ["planning", "in_progress", "completed"] },
+    "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
+    "dev_type": { "type": ["string", "null"] },
+    "scope": { "type": ["string", "null"] },
+    "package": { "type": ["string", "null"] },
+    "creator": { "type": "string" },
+    "assignee": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "completedAt": { "type": ["string", "null"] },
+    "branch": { "type": ["string", "null"] },
+    "base_branch": { "type": ["string", "null"] },
+    "worktree_path": { "type": ["string", "null"] },
+    "commit": { "type": ["string", "null"] },
+    "pr_url": { "type": ["string", "null"] },
+    "parent": { "type": ["string", "null"] },
+    "children": {
+      "type": ["array", "null"],
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "subtasks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "relatedFiles": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "notes": { "type": "string" },
+    "meta": {
+      "type": "object",
+      "properties": {
+        "fernflow": {
+          "type": "object",
+          "properties": {
+            "depends_on": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "repos": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": { "type": ["string", "null"] },
+                  "remote": { "type": ["string", "null"] },
+                  "name": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "resolution": {
+              "type": "string",
+              "enum": ["cancelled", "superseded"]
+            },
+            "reason": { "type": "string" },
+            "roadmap": { "type": ["string", "null"] },
+            "milestone": { "type": ["string", "null"] },
+            "checkpoint": {
+              "type": ["string", "null"],
+              "enum": ["review", "none", null]
+            },
+            "external_ref": {
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "roadmap-v1.schema.json#/$defs/externalRef" }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -93,7 +93,40 @@ def _validate_scope_against_config(cfg: Config, scope: str) -> str:
 
 
 def _create(cfg: Config, db: Catalog, args) -> str:
-    slug = args.slug if args.slug is not None else re.sub(r'[^\w-]+', '-', args.title.lower()).strip('-')
+    from_issue = getattr(args, 'from_issue', None)
+    raw_ext_ref = getattr(args, 'external_ref', None)
+    no_close = bool(getattr(args, 'no_close_on_merge', False))
+    checkpoint = getattr(args, 'checkpoint', None)
+    if from_issue and raw_ext_ref:
+        raise ValueError('--from-issue 与 --external-ref 不能同时指定')
+
+    title = args.title
+    description = args.description
+    external_ref = None
+    if from_issue:
+        from roadmap import fetch_external_issue
+        fetched = fetch_external_issue(
+            from_issue,
+            cwd=cfg.project,
+            close_on_merge=False if no_close else None,
+        )
+        title = title or str(fetched['title'])
+        description = description or str(fetched['description'])
+        external_ref = fetched['external_ref']
+    elif raw_ext_ref:
+        from roadmap import parse_external_ref_input
+        external_ref = parse_external_ref_input(
+            raw_ext_ref,
+            default_kind='issue',
+            close_on_merge=False if no_close else None,
+        )
+
+    if not title or not str(title).strip():
+        raise ValueError('创建任务需要提供 title（或使用 --from-issue 自动拉取）')
+    if not description or not str(description).strip():
+        raise ValueError('创建任务需要提供 --description/-d（或使用 --from-issue 自动拉取）')
+
+    slug = args.slug if args.slug is not None else re.sub(r'[^\w-]+', '-', title.lower()).strip('-')
     check_name(slug)
     name = check_name(date.today().strftime('%m-%d-') + slug)
     if name in db.records or name in db.history or (db.tasks / name).exists():
@@ -116,8 +149,9 @@ def _create(cfg: Config, db: Catalog, args) -> str:
         hint = f"（可选：{', '.join(sorted(configured))}）" if configured else ''
         raise ValueError(f'当前工作区已开启 workspace.requireScope，创建任务必须指定 --scope{hint}')
 
-    db.records[name] = new_task(args.title, slug, args.description, priority=args.priority,
-                                creator=args.creator, scope=scope, repos=repo_entries or None)
+    db.records[name] = new_task(title, slug, description, priority=args.priority,
+                                creator=args.creator, scope=scope, repos=repo_entries or None,
+                                external_ref=external_ref, checkpoint=checkpoint)
     _save_links(db, args, name, create=True)
     db.paths[name] = db.tasks / name
     return name
@@ -129,8 +163,15 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     clear_scope = bool(getattr(args, 'clear_scope', False))
     raw_repos = getattr(args, 'repo', None) or []
     clear_repos = bool(getattr(args, 'clear_repos', False))
+    raw_ext_ref = getattr(args, 'external_ref', None)
+    clear_ext_ref = bool(getattr(args, 'clear_external_ref', False))
+    no_close = bool(getattr(args, 'no_close_on_merge', False))
+    checkpoint = getattr(args, 'checkpoint', None)
+    clear_checkpoint = bool(getattr(args, 'clear_checkpoint', False))
     if not any([args.status, args.title, args.description, args.priority,
-                raw_scope is not None, clear_scope, raw_repos, clear_repos]):
+                raw_scope is not None, clear_scope, raw_repos, clear_repos,
+                raw_ext_ref is not None, clear_ext_ref,
+                checkpoint is not None, clear_checkpoint]):
         raise ValueError('没有需要更新的字段')
     if getattr(args, 'waive_verify', None) is not None and (args.status != 'completed' or not args.verified):
         raise ValueError('--waive-verify 仅可与 --status completed --verified 一同使用')
@@ -161,6 +202,28 @@ def _update(cfg: Config, db: Catalog, args, name: str):
             inferred = infer_scope_from_repos(cfg.workspace, resolved_repos)
             if inferred is not None:
                 record['scope'] = inferred
+    if clear_ext_ref:
+        ff_meta = record.get('meta', {}).get('fernflow', {})
+        if isinstance(ff_meta, dict):
+            ff_meta.pop('external_ref', None)
+            if not ff_meta and isinstance(record.get('meta'), dict):
+                record['meta'].pop('fernflow', None)
+    elif raw_ext_ref is not None:
+        from roadmap import parse_external_ref_input
+        parsed_ref = parse_external_ref_input(
+            raw_ext_ref,
+            default_kind='issue',
+            close_on_merge=False if no_close else None,
+        )
+        record.setdefault('meta', {}).setdefault('fernflow', {})['external_ref'] = parsed_ref
+    if clear_checkpoint:
+        ff_meta = record.get('meta', {}).get('fernflow', {})
+        if isinstance(ff_meta, dict):
+            ff_meta.pop('checkpoint', None)
+            if not ff_meta and isinstance(record.get('meta'), dict):
+                record['meta'].pop('fernflow', None)
+    elif checkpoint is not None:
+        record.setdefault('meta', {}).setdefault('fernflow', {})['checkpoint'] = checkpoint
     if args.status == 'completed':
         if record['status'] != 'in_progress' or not args.verified:
             raise ValueError('完成任务需要先实施，验收后显式提供 --verified')

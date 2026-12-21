@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "description": "Cross-language conformance fixtures for FernFlow Roadmap v1 and ExternalRef v1 parsing/validation.",
+  "external_ref_parse_cases": [
+    {
+      "input": "https://github.com/octocat/hello-world/issues/42",
+      "expected": {
+        "provider": "github",
+        "kind": "issue",
+        "ref": "octocat/hello-world#42",
+        "url": "https://github.com/octocat/hello-world/issues/42",
+        "close_on_merge": true
+      },
+      "trailer": "Closes octocat/hello-world#42"
+    },
+    {
+      "input": "https://gitlab.example.com/team/sub/app/-/issues/128",
+      "expected": {
+        "provider": "gitlab",
+        "kind": "issue",
+        "ref": "team/sub/app#128",
+        "url": "https://gitlab.example.com/team/sub/app/-/issues/128",
+        "close_on_merge": true
+      },
+      "trailer": "Closes team/sub/app#128"
+    },
+    {
+      "input": "https://gitlab.example.com/groups/team/-/epics/7",
+      "expected": {
+        "provider": "gitlab",
+        "kind": "epic",
+        "ref": "team&7",
+        "url": "https://gitlab.example.com/groups/team/-/epics/7"
+      },
+      "trailer": "Refs team&7"
+    },
+    {
+      "input": "https://github.com/octocat/hello-world/milestone/3",
+      "expected": {
+        "provider": "github",
+        "kind": "milestone",
+        "ref": "octocat/hello-world%3",
+        "url": "https://github.com/octocat/hello-world/milestone/3"
+      },
+      "trailer": "Refs octocat/hello-world%3"
+    },
+    {
+      "input": "gitea:issue:org/repo#9",
+      "expected": {
+        "provider": "gitea",
+        "kind": "issue",
+        "ref": "org/repo#9",
+        "close_on_merge": true
+      },
+      "trailer": "Closes org/repo#9"
+    }
+  ],
+  "valid_roadmaps": [
+    {
+      "schema": 1,
+      "id": "v0-workbench",
+      "title": "V0 工作台演进路线图",
+      "description": "覆盖基础能力基线与统一产物中心演进",
+      "status": "active",
+      "scope": null,
+      "naming": "version",
+      "checkpoint_policy": "milestone",
+      "createdAt": "2026-12-21",
+      "external_ref": {
+        "provider": "github",
+        "kind": "milestone",
+        "ref": "octocat/hello-world%v0.3",
+        "url": "https://github.com/octocat/hello-world/milestone/3"
+      },
+      "milestones": [
+        {
+          "id": "v0-2-baseline",
+          "title": "v0.2 历史已交付基线",
+          "target_version": "v0.2.0",
+          "acceptance": "基础审阅台与桌面壳稳定运行",
+          "checkpoint": null,
+          "external_ref": null,
+          "tasks": ["12-20-baseline-core"]
+        },
+        {
+          "id": "v0-3-artifacts",
+          "title": "v0.3 统一产物中心与标注",
+          "target_version": "v0.3.0",
+          "acceptance": "产物中心与画框批注跑通端到端验收",
+          "checkpoint": "review",
+          "external_ref": null,
+          "tasks": ["12-21-artifact-library", "12-21-image-boxes"]
+        }
+      ]
+    }
+  ],
+  "invalid_roadmaps": [
+    {
+      "reason": "unsupported schema version",
+      "record": {
+        "schema": 99,
+        "id": "bad-schema",
+        "title": "Bad",
+        "status": "active",
+        "checkpoint_policy": "milestone",
+        "milestones": []
+      }
+    },
+    {
+      "reason": "duplicate task across milestones",
+      "record": {
+        "schema": 1,
+        "id": "dup-task",
+        "title": "Dup",
+        "status": "active",
+        "checkpoint_policy": "milestone",
+        "milestones": [
+          { "id": "m1", "title": "M1", "tasks": ["12-21-same"] },
+          { "id": "m2", "title": "M2", "tasks": ["12-21-same"] }
+        ]
+      }
+    },
+    {
+      "reason": "invalid checkpoint policy",
+      "record": {
+        "schema": 1,
+        "id": "bad-policy",
+        "title": "Bad Policy",
+        "status": "active",
+        "checkpoint_policy": "always",
+        "milestones": []
+      }
+    }
+  ]
+}

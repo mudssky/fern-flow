@@ -48,6 +48,7 @@ def parser() -> argparse.ArgumentParser:
     listing = sub('list', help='查看任务，不读取正文')
     listing.add_argument('--tree', action='store_true')
     listing.add_argument('--scope', help='按任务 scope 筛选（支持 unscoped 查看未归类任务）')
+    listing.add_argument('--roadmap', help='按所属路线图 ID 筛选')
     repo_filter = listing.add_mutually_exclusive_group()
     repo_filter.add_argument('--repo', help='按具体 Git 仓库筛选（相对路径、仓名或远端地址）')
     repo_filter.add_argument('--here', action='store_true', help='按当前工作目录所在的嵌套子仓筛选')
@@ -61,18 +62,24 @@ def parser() -> argparse.ArgumentParser:
     context.add_argument('--phase', choices=['brainstorm', 'implement', 'review', 'finish'])
     plan = sub('plan', help='按 depends_on 依赖图计算无冲突并行执行批次与调度策略')
     plan.add_argument('--parent', help='按指定父任务的直接子项规划批次')
+    plan.add_argument('--roadmap', help='按指定路线图的里程碑顺序与检查点策略规划批次')
+    plan.add_argument('--milestone', help='配合 --roadmap 仅规划指定里程碑内的任务')
     plan.add_argument('--task', action='append', default=[], help='显式指定要规划的任务名，可重复')
     plan.add_argument('--include-completed', action='store_true', help='包含已完成任务')
     create = sub('create', help='创建规划任务')
-    create.add_argument('title')
+    create.add_argument('title', nargs='?', help='任务标题（使用 --from-issue 时可省略，默认拉取远端标题）')
     create.add_argument('--slug')
-    create.add_argument('--description', '-d', required=True)
+    create.add_argument('--description', '-d', help='任务目标描述（使用 --from-issue 时可省略）')
     create.add_argument('--priority', choices=['P0', 'P1', 'P2', 'P3'], default='P2')
     create.add_argument('--creator', default='fernflow')
     create.add_argument('--scope', help='可选的项目或仓库集合标识')
     create.add_argument('--repo', action='append', default=[], help='关联的具体 Git 仓库（子仓路径或远端地址，可重复）')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
+    create.add_argument('--external-ref', help='静态绑定外部 Issue/Epic/Milestone（支持 URL、owner/repo#N 或 provider:kind:ref）')
+    create.add_argument('--from-issue', help='通过本机 gh/glab CLI 单向拉取外部 Issue 标题与摘要起草任务')
+    create.add_argument('--no-close-on-merge', action='store_true', help='外部 Issue 关联仅用 Refs 而非 Closes')
+    create.add_argument('--checkpoint', choices=['review', 'none'], help='覆盖任务级验收检查点行为')
     link = sub('link', help='重挂或替换前置依赖')
     link.add_argument('name')
     parent = link.add_mutually_exclusive_group()
@@ -92,6 +99,13 @@ def parser() -> argparse.ArgumentParser:
     update_repos = update.add_mutually_exclusive_group()
     update_repos.add_argument('--repo', action='append', default=[], help='替换任务关联的具体 Git 仓库列表，可重复')
     update_repos.add_argument('--clear-repos', action='store_true', help='清除任务关联的仓库列表')
+    update_ext = update.add_mutually_exclusive_group()
+    update_ext.add_argument('--external-ref', help='绑定或更新外部 Issue/Epic/Milestone 引用')
+    update_ext.add_argument('--clear-external-ref', action='store_true', help='清除任务的外部引用')
+    update.add_argument('--no-close-on-merge', action='store_true', help='配合 --external-ref 使用 Refs 而非 Closes')
+    update_cp = update.add_mutually_exclusive_group()
+    update_cp.add_argument('--checkpoint', choices=['review', 'none'], help='设置任务级验收检查点覆盖')
+    update_cp.add_argument('--clear-checkpoint', action='store_true', help='清除任务级检查点覆盖')
     update.add_argument('--status', choices=['planning', 'in_progress', 'completed'])
     update.add_argument('--verified', action='store_true', help='仅在完成实际验收后提供')
     update.add_argument('--waive-verify', help='用户显式授权豁免验证门禁时的原因说明')
@@ -162,6 +176,57 @@ def parser() -> argparse.ArgumentParser:
     spec_archive.add_argument('--reason', help='归档原因说明')
     spec_archive.add_argument('--update-index', action='store_true', help='联动预览/清理 index.md 中对应的列表或表格链接行')
     spec_archive.add_argument('--apply', action='store_true', help='执行归档落盘（省略时仅预览）')
+    roadmap = sub('roadmap', help='管理路线图（Roadmap / Milestone）与外部 Milestone/Epic 关联')
+    roadmap_cmds = roadmap.add_subparsers(dest='roadmap_action', required=True)
+    rm_create = roadmap_cmds.add_parser('create', allow_abbrev=False, help='创建路线图目录（roadmap.json + roadmap.md）')
+    rm_create.add_argument('title', help='路线图标题')
+    rm_create.add_argument('--slug', help='路线图目录名（默认按标题生成）')
+    rm_create.add_argument('--description', '-d', default='', help='路线图目标与范围说明')
+    rm_create.add_argument('--scope', help='可选的项目或仓库集合标识')
+    rm_create.add_argument('--naming', choices=['version', 'cycle', 'release', 'custom'],
+                           default='version', help='内置命名规范：version（默认）、cycle、release 或 custom')
+    rm_create.add_argument('--checkpoint-policy', choices=['task', 'milestone', 'release', 'manual'],
+                           default='milestone', help='默认批量执行验收检查点策略，默认 milestone')
+    rm_create.add_argument('--external-ref', help='可选绑定外部 Milestone/Epic/Project 引用')
+    rm_list = roadmap_cmds.add_parser('list', allow_abbrev=False, help='列出所有路线图及派生进度')
+    rm_list.add_argument('--status', choices=['active', 'completed', 'archived'], help='按状态筛选')
+    rm_show = roadmap_cmds.add_parser('show', allow_abbrev=False, help='查看路线图详情及各里程碑任务状态')
+    rm_show.add_argument('name', help='路线图 ID')
+    rm_update = roadmap_cmds.add_parser('update', allow_abbrev=False, help='更新路线图元数据')
+    rm_update.add_argument('name', help='路线图 ID')
+    rm_update.add_argument('--title')
+    rm_update.add_argument('--description', '-d')
+    rm_update.add_argument('--status', choices=['active', 'completed', 'archived'])
+    rm_update_scope = rm_update.add_mutually_exclusive_group()
+    rm_update_scope.add_argument('--scope')
+    rm_update_scope.add_argument('--clear-scope', action='store_true')
+    rm_update.add_argument('--naming', choices=['version', 'cycle', 'release', 'custom'])
+    rm_update.add_argument('--checkpoint-policy', choices=['task', 'milestone', 'release', 'manual'])
+    rm_update_ext = rm_update.add_mutually_exclusive_group()
+    rm_update_ext.add_argument('--external-ref')
+    rm_update_ext.add_argument('--clear-external-ref', action='store_true')
+    rm_add_ms = roadmap_cmds.add_parser('add-milestone', allow_abbrev=False, help='在路线图中新增里程碑（可挂历史归档任务）')
+    rm_add_ms.add_argument('roadmap', help='路线图 ID')
+    rm_add_ms.add_argument('milestone_id', help='里程碑 ID（如 v0-2-baseline、v0-3-artifacts）')
+    rm_add_ms.add_argument('title', help='里程碑标题')
+    rm_add_ms.add_argument('--target-version', help='可选目标版本号（如 v0.3.0）')
+    rm_add_ms.add_argument('--acceptance', default='', help='阶段验收标准摘要')
+    rm_add_ms.add_argument('--checkpoint', choices=['review', 'none'], help='里程碑级检查点覆盖')
+    rm_add_ms.add_argument('--external-ref', help='可选绑定外部 Milestone/Epic 引用')
+    rm_add_ms.add_argument('--task', action='append', default=[], help='初始挂载的任务目录名或 slug（支持活跃与归档任务），可重复')
+    rm_add_task = roadmap_cmds.add_parser('add-task', allow_abbrev=False, help='向里程碑追加一个或多个任务（支持活跃与归档任务）')
+    rm_add_task.add_argument('roadmap', help='路线图 ID')
+    rm_add_task.add_argument('milestone_id', help='目标里程碑 ID')
+    rm_add_task.add_argument('tasks', nargs='+', help='任务目录名或唯一 slug')
+    rm_move_task = roadmap_cmds.add_parser('move-task', allow_abbrev=False, help='将任务跨里程碑移动（例如需求顺延至下个中版本）')
+    rm_move_task.add_argument('roadmap', help='路线图 ID')
+    rm_move_task.add_argument('task', help='任务目录名或唯一 slug')
+    rm_move_task.add_argument('--to', required=True, dest='target_milestone', help='目标里程碑 ID')
+    rm_rm_task = roadmap_cmds.add_parser('remove-task', allow_abbrev=False, help='从路线图中移除任务引用')
+    rm_rm_task.add_argument('roadmap', help='路线图 ID')
+    rm_rm_task.add_argument('task', help='任务目录名或唯一 slug')
+    rm_val = roadmap_cmds.add_parser('validate', allow_abbrev=False, help='校验路线图结构与任务引用一致性')
+    rm_val.add_argument('name', nargs='?', help='可选指定路线图 ID')
     stats = sub('stats', help='查看运行期全量调用统计报表、原始脱敏事件或清理过期日志')
     stats.add_argument('--days', type=int, default=None, help='统计或清理时间窗口天数（默认统计 90 天，0 表示全部历史）')
     stats.add_argument('--scope', help='按任务/命令 scope 筛选')
@@ -233,6 +298,72 @@ def _dispatch(cfg, args: argparse.Namespace):
         db = Catalog(cfg.tasks)
         return run_verify(cfg, db, args.name, only=args.only or None,
                           run_all=args.run_all, dry_run=args.dry_run)
+    if args.action == 'roadmap':
+        from catalog import Catalog
+        from engine import writing
+        from roadmap import (
+            add_milestone,
+            add_tasks_to_milestone,
+            create_roadmap,
+            list_roadmaps,
+            move_task_between_milestones,
+            parse_external_ref_input,
+            remove_task_from_roadmap,
+            show_roadmap,
+            update_roadmap,
+            validate_roadmaps,
+        )
+        from trellis_guard import guard
+
+        rm_act = args.roadmap_action
+        if rm_act in ('list', 'show', 'validate'):
+            db = Catalog(cfg.tasks, inspect_only=rm_act in ('list', 'show'))
+            if rm_act == 'list':
+                return list_roadmaps(cfg, db, status=args.status)
+            if rm_act == 'show':
+                return show_roadmap(cfg, db, args.name)
+            return validate_roadmaps(cfg, db, roadmap_id=args.name)
+
+        guard(cfg, '', 'check')
+        with writing(cfg.tasks, create=True):
+            db = Catalog(cfg.tasks)
+            if rm_act == 'create':
+                ext = (
+                    parse_external_ref_input(args.external_ref, default_kind='milestone')
+                    if args.external_ref else None
+                )
+                return create_roadmap(
+                    cfg, db, title=args.title, slug=args.slug,
+                    description=args.description, scope=args.scope,
+                    naming=args.naming, checkpoint_policy=args.checkpoint_policy, external_ref=ext,
+                )
+            if rm_act == 'update':
+                ext = (
+                    parse_external_ref_input(args.external_ref, default_kind='milestone')
+                    if args.external_ref else None
+                )
+                return update_roadmap(
+                    cfg, db, args.name, title=args.title, description=args.description,
+                    status=args.status, scope=args.scope, clear_scope=args.clear_scope,
+                    naming=args.naming, checkpoint_policy=args.checkpoint_policy, external_ref=ext,
+                    clear_external_ref=args.clear_external_ref,
+                )
+            if rm_act == 'add-milestone':
+                ext = (
+                    parse_external_ref_input(args.external_ref, default_kind='milestone')
+                    if args.external_ref else None
+                )
+                return add_milestone(
+                    cfg, db, args.roadmap, milestone_id=args.milestone_id,
+                    title=args.title, target_version=args.target_version,
+                    acceptance=args.acceptance, checkpoint=args.checkpoint,
+                    external_ref=ext, task_queries=args.task,
+                )
+            if rm_act == 'add-task':
+                return add_tasks_to_milestone(cfg, db, args.roadmap, args.milestone_id, args.tasks)
+            if rm_act == 'move-task':
+                return move_task_between_milestones(cfg, db, args.roadmap, args.task, args.target_milestone)
+            return remove_task_from_roadmap(cfg, db, args.roadmap, args.task)
     if write:
         from engine import mutate
         return mutate(cfg, args)
@@ -247,14 +378,29 @@ def _dispatch(cfg, args: argparse.Namespace):
                 raise ValueError('当前目录不在父仓下的嵌套 Git 子仓内，无法使用 --here')
             repo_query = detected['path'] or detected['remote']
         rows = db.listing(args.archived, args.tree, args.pending_archive,
-                          scope=args.scope, repo=repo_query)
+                          scope=args.scope, repo=repo_query, roadmap=args.roadmap)
         for error in db.errors.values():
             print(f'FernFlow: 列表不完整，{error}', file=sys.stderr)
         return rows
     if args.action == 'validate':
-        return db.verify(args.name, cfg=cfg)
+        res = db.verify(args.name, cfg=cfg)
+        if args.name is None:
+            from roadmap import roadmaps_root, validate_roadmaps
+            if roadmaps_root(cfg).exists():
+                rm_res = validate_roadmaps(cfg, db)
+                res['roadmaps_checked'] = rm_res['checked']
+                res['warnings'].extend(rm_res['warnings'])
+        return res
     if args.action == 'plan':
-        from review_plan import compute_parallel_batches
+        from review_plan import compute_parallel_batches, compute_roadmap_plan
+        if args.milestone and not args.roadmap:
+            raise ValueError('--milestone 必须与 --roadmap 一同使用')
+        if args.roadmap:
+            if args.parent or args.task:
+                raise ValueError('--roadmap 不能与 --parent 或 --task 同时指定')
+            return compute_roadmap_plan(cfg, db, args.roadmap,
+                                        milestone_id=args.milestone,
+                                        include_completed=args.include_completed)
         return compute_parallel_batches(cfg, db, parent=args.parent,
                                         targets=args.task or None,
                                         include_completed=args.include_completed)
@@ -267,12 +413,15 @@ def execute(args: argparse.Namespace):
     """解析本次调用的数据源、执行单一操作并 best-effort 记录运行期事件。"""
     start = time.monotonic()
     write = args.action in ('create', 'update', 'link', 'archive', 'restore')
+    roadmap_write = args.action == 'roadmap' and getattr(args, 'roadmap_action', None) in (
+        'create', 'update', 'add-milestone', 'add-task', 'move-task', 'remove-task'
+    )
     verify_write = args.action == 'verify' and not args.dry_run and bool(args.name)
     cfg = None
     from_status = None
     try:
         cfg = resolve(Path.cwd(), project=args.project, root=args.root, trellis=args.trellis,
-                      write=write or args.action == 'commit' or verify_write)
+                      write=write or roadmap_write or args.action == 'commit' or verify_write)
         if args.action in ('update', 'archive', 'restore'):
             from telemetry import peek_task_status
             from_status = peek_task_status(cfg, args.name, history=args.action == 'restore')
@@ -341,7 +490,7 @@ _FERN_FLOW_DASHBOARD_MANIFEST = {
 
 def _cli_cmd_name(parsed: argparse.Namespace) -> str:
     action = str(getattr(parsed, 'action', '') or 'root')
-    for attr in ('spec_action', 'migrate_action'):
+    for attr in ('spec_action', 'migrate_action', 'roadmap_action'):
         sub = getattr(parsed, attr, None)
         if sub:
             return f'{action} {sub}'
@@ -350,7 +499,7 @@ def _cli_cmd_name(parsed: argparse.Namespace) -> str:
 
 def _cli_flag_names(parsed: argparse.Namespace) -> list[str]:
     names: list[str] = []
-    skip = {'action', 'spec_action', 'migrate_action', 'name', 'target', 'kind', 'query', 'message'}
+    skip = {'action', 'spec_action', 'migrate_action', 'roadmap_action', 'name', 'target', 'kind', 'query', 'message'}
     for k, v in vars(parsed).items():
         if k in skip or v is None or v is False or v == [] or v == '':
             continue
