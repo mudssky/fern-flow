@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+### 新增
+
+- **Roadmap 路线图、外部 Issue / Milestone 关联与检查点批次规划**：
+  - 新增 `task roadmap create / list / show / add-milestone / add-task / move-task / remove-task / validate`，按「Roadmap（产品主线）→ Milestone（中版本迭代）→ Task（功能交付）」三层管理多能力排期，支持只读挂载已归档历史基线任务与 `version` / `cycle` / `release` / `custom` 四种内置命名模式校验。
+  - 新增 `task create --external-ref <URL>` 离线静态绑定与 `task create --from-issue <URL>`（复用本机 `gh` / `glab` CLI 单向拉取起草），并在 `task list` / `show` / `commit` 中生成原生关单 trailer（`Closes ...` / `Refs ...`）。
+  - `task plan --roadmap <id> [--milestone <id>]` 支持结合跨里程碑依赖与 `checkpoint_policy`（`task` / `milestone` / `release` / `manual`）以及单任务 `--checkpoint review|none` 输出无冲突并行批次与 `next_stop` 验收暂停点；同步新增 `references/roadmap.md` 与 `spec/roadmap-v1.schema.json`、`spec/task-v1.schema.json` 一致性契约。
+
+### 变更
+
+- **Spec 沉淀与清洗新增“代码检查/测试/lint/format 兜底优先”原则**：
+  - 在 `SKILL.md`、`references/update-spec.md` 与 `references/finish.md` 中确立前置判断：凡是能通过静态检查、类型检查、lint、format、自动化测试或 Git hooks / CI 门禁稳定兜底的约束，优先落入工具配置或测试，不再单独沉淀为文字规则；Finish 日常微清洗同步清理已被工具/测试覆盖的冗余条款。
+  - 在 `references/clean-spec.md` 的批量清洗语义判定中扩展对照范围至代码检查与 lint/format 配置，新增「下沉到工具/测试」动作并区分“已有覆盖直接剔除/归档”与“待补齐检查/测试的迁移待办”，避免未经确认将代码或工具配置改动混入纯 Spec 清洗提交。
+
+### 升级提示
+
+- 0.x 系列不会自动跨次版本换版。从 0.5.x 升级请手动运行 `npx fern-flow@latest install` 或 `npx fern-flow@latest update`。
+
 ## [0.5.2] - 2026-12-20
 
 ### 变更
@@ -132,7 +151,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.5.2...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.6.0...main
+[0.6.0]: https://www.npmjs.com/package/fern-flow/v/0.6.0
 [0.5.2]: https://www.npmjs.com/package/fern-flow/v/0.5.2
 [0.5.1]: https://www.npmjs.com/package/fern-flow/v/0.5.1
 [0.5.0]: https://www.npmjs.com/package/fern-flow/v/0.5.0
