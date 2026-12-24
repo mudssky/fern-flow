@@ -234,3 +234,65 @@ class TestEngine(Project):
             'description': '忽略', 'status': 'completed', 'parent': None, 'children': [], 'meta': {},
         }), encoding='utf-8')
         self.assertEqual(self.invoke('list', '--archived'), [])
+
+    def test_archived_list_default_cap_limit_all_and_month_filter(self):
+        import subprocess
+        import sys
+
+        # 构造 55 条跨两个月份的归档任务，验证默认 50 条截断、--month、--limit 与 --all
+        archive = self.tasks / 'archive'
+        for idx in range(30):
+            folder = archive / '2026-11' / f'11-{idx + 1:02d}-old-{idx:02d}'
+            folder.mkdir(parents=True)
+            (folder / 'task.json').write_text(json.dumps({
+                'id': folder.name, 'name': folder.name, 'title': f'Old {idx}',
+                'description': 'd', 'status': 'completed', 'parent': None, 'children': [], 'meta': {},
+            }), encoding='utf-8')
+        for idx in range(25):
+            folder = archive / '2026-12' / f'12-{idx + 1:02d}-new-{idx:02d}'
+            folder.mkdir(parents=True)
+            (folder / 'task.json').write_text(json.dumps({
+                'id': folder.name, 'name': folder.name, 'title': f'New {idx}',
+                'description': 'd', 'status': 'completed', 'parent': None, 'children': [], 'meta': {},
+            }), encoding='utf-8')
+
+        proc = subprocess.run(
+            [sys.executable, '-B', self.script, 'list', '--archived'],
+            cwd=self.repo, env=self.env, capture_output=True, encoding='utf-8', check=True,
+        )
+        default_rows = json.loads(proc.stdout)
+        self.assertEqual(len(default_rows), 50)
+        # 归档默认截断按最新月份与目录名倒序返回
+        self.assertEqual(default_rows[0]['dir'], '12-25-new-24')
+        self.assertIn('共匹配 55 条任务', proc.stderr)
+        self.assertIn('--all', proc.stderr)
+
+        all_rows = self.invoke('list', '--archived', '--all')
+        self.assertEqual(len(all_rows), 55)
+        limited_rows = self.invoke('list', '--archived', '--limit', '10')
+        self.assertEqual(len(limited_rows), 10)
+        nov_rows = self.invoke('list', '--archived', '--month', '2026-11')
+        self.assertEqual(len(nov_rows), 30)
+        self.assertTrue(all(r['dir'].startswith('11-') for r in nov_rows))
+
+        # 参数校验：--month 需配合 --archived，非法格式或负数 --limit 拒绝
+        self.reject('list', '--month', '2026-12')
+        self.reject('list', '--archived', '--month', '2026/12')
+        self.reject('list', '--archived', '--limit', '-1')
+
+    def test_clear_completion_errors_and_multi_unchecked_checklist_summary(self):
+        name = self.invoke('create', '收尾报错指引', '--slug', 'finish-hints', '-d', '验证清晰报错')['dir']
+        err_not_started = self.invoke('update', name, '--status', 'completed', '--verified', ok=False)
+        self.assertIn('planning', err_not_started)
+        self.assertIn('--status in_progress', err_not_started)
+
+        self.invoke('update', name, '--status', 'in_progress')
+        err_no_verified = self.invoke('update', name, '--status', 'completed', ok=False)
+        self.assertIn('--verified', err_no_verified)
+        self.assertNotIn('planning', err_no_verified)
+
+        prd = self.tasks / name / 'prd.md'
+        prd.write_text('# 标题\n## Acceptance Criteria\n- [ ] 第一项\n- [ ] 第二项\n- [ ] 第三项\n', encoding='utf-8')
+        err_list = self.invoke('update', name, '--status', 'completed', '--verified', ok=False)
+        self.assertIn('3 项未完成的清单项', err_list)
+        self.assertIn('3, 4, 5', err_list)

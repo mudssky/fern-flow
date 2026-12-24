@@ -274,3 +274,25 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     config.resolve(self.project)
 
+    def test_env_project_disambiguates_nested_repos_while_preserving_cli_priority(self):
+        child = self.project / 'packages/api'
+        (child / '.git').mkdir(parents=True)
+        self.put(self.project / '.agents/fernflow.json', {'root': 'shared'})
+        self.put(child / '.agents/fernflow.json', {'root': 'child'})
+
+        # 未指定时仍严格报错，且错误消息给出可直接使用的 --project 与 FERNFLOW_PROJECT 指引
+        with self.assertRaises(ValueError) as ctx:
+            config.resolve(child)
+        msg = str(ctx.exception)
+        self.assertIn(f'--project {child}', msg)
+        self.assertIn('FERNFLOW_PROJECT', msg)
+
+        # FERNFLOW_PROJECT 可消除歧义且记录来源；显式 --project 优先级更高
+        with patch.dict(os.environ, FERNFLOW_PROJECT=str(child)):
+            env_cfg = config.resolve(child)
+            self.assertEqual((env_cfg.project, env_cfg.root), (child, child / 'child'))
+            self.assertEqual(env_cfg.sources['project'], 'FERNFLOW_PROJECT')
+            cli_cfg = config.resolve(child, project=self.project)
+            self.assertEqual((cli_cfg.project, cli_cfg.root), (self.project, self.project / 'shared'))
+            self.assertEqual(cli_cfg.sources['project'], '--project')
+

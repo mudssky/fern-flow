@@ -2,6 +2,7 @@
 """FernFlow 的内部命令。相对路径基于调用项目，不依赖技能安装位置。"""
 
 import argparse
+import io
 import json
 import os
 import sys
@@ -49,6 +50,12 @@ def parser() -> argparse.ArgumentParser:
     listing.add_argument('--tree', action='store_true')
     listing.add_argument('--scope', help='按任务 scope 筛选（支持 unscoped 查看未归类任务）')
     listing.add_argument('--roadmap', help='按所属路线图 ID 筛选')
+    listing.add_argument('--month', help='配合 --archived 按归档月份筛选（YYYY-MM）')
+    list_cap = listing.add_mutually_exclusive_group()
+    list_cap.add_argument('--limit', type=int, default=None,
+                          help='最多返回条数（0 表示不限；--archived 默认 50）')
+    list_cap.add_argument('--all', dest='run_all', action='store_true',
+                          help='返回全部匹配任务（取消 --archived 默认 50 条上限）')
     repo_filter = listing.add_mutually_exclusive_group()
     repo_filter.add_argument('--repo', help='按具体 Git 仓库筛选（相对路径、仓名或远端地址）')
     repo_filter.add_argument('--here', action='store_true', help='按当前工作目录所在的嵌套子仓筛选')
@@ -367,7 +374,7 @@ def _dispatch(cfg, args: argparse.Namespace):
     if write:
         from engine import mutate
         return mutate(cfg, args)
-    from catalog import Catalog
+    from catalog import Catalog, DEFAULT_ARCHIVED_LIST_LIMIT
     db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'))
     if args.action == 'list':
         repo_query = args.repo
@@ -377,8 +384,24 @@ def _dispatch(cfg, args: argparse.Namespace):
             if detected is None:
                 raise ValueError('当前目录不在父仓下的嵌套 Git 子仓内，无法使用 --here')
             repo_query = detected['path'] or detected['remote']
+        if args.run_all:
+            effective_limit = 0
+        elif args.limit is not None:
+            effective_limit = args.limit
+        elif args.archived and not args.month:
+            effective_limit = DEFAULT_ARCHIVED_LIST_LIMIT
+        else:
+            effective_limit = None
         rows = db.listing(args.archived, args.tree, args.pending_archive,
-                          scope=args.scope, repo=repo_query, roadmap=args.roadmap)
+                          scope=args.scope, repo=repo_query, roadmap=args.roadmap,
+                          month=args.month, limit=effective_limit)
+        if db.last_listing_truncated:
+            hint = '最新 ' if args.archived and not args.tree else ''
+            print(
+                f'FernFlow: 共匹配 {db.last_listing_total} 条任务，已返回{hint}{len(rows)} 条；'
+                f'如需全量请加 --all，或用 --limit N / --month YYYY-MM 调整',
+                file=sys.stderr,
+            )
         for error in db.errors.values():
             print(f'FernFlow: 列表不完整，{error}', file=sys.stderr)
         return rows
@@ -507,6 +530,35 @@ def _cli_flag_names(parsed: argparse.Namespace) -> list[str]:
     return names
 
 
+def _resolve_app_version() -> str:
+    """轻量读取当前 FernFlow 版本号（优先安装清单，其次源仓 package.json）。"""
+    here = Path(__file__).resolve()
+    candidates = [here.parents[1] / '.fern-flow.json']
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / 'package.json')
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict) and data.get('name') == 'fern-flow':
+                ver = data.get('version')
+                if isinstance(ver, str) and ver.strip():
+                    return ver.strip()
+        except Exception:
+            continue
+    return ''
+
+
+def _workspace_hint(parsed: argparse.Namespace) -> str:
+    if getattr(parsed, 'project', None):
+        return str(parsed.project)
+    env_proj = os.environ.get('FERNFLOW_PROJECT', '').strip()
+    if env_proj:
+        return env_proj
+    return os.getcwd()
+
+
 def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> None:
     if isinstance(result, list):
         sess.record_extra('item_count', len(result))
@@ -522,10 +574,7 @@ def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> Non
             sess.record_extra('level', str(parsed.level))
         if getattr(parsed, 'phase', None):
             sess.record_extra('phase', str(parsed.phase))
-    if getattr(parsed, 'project', None):
-        sess.workspace_path = str(parsed.project)
-    else:
-        sess.workspace_path = os.getcwd()
+    sess.workspace_path = _workspace_hint(parsed)
 
 
 def _ensure_cli_dashboard_manifest(*, flag_disable: bool = False) -> None:
@@ -549,6 +598,7 @@ def main(args: argparse.Namespace | None = None) -> int:
     with cli_telemetry.track_command(
         'fern-flow',
         _cli_cmd_name(parsed),
+        app_version=_resolve_app_version(),
         flags=_cli_flag_names(parsed),
         flag_disable=no_tel,
     ) as sess:
@@ -563,11 +613,25 @@ def main(args: argparse.Namespace | None = None) -> int:
             if getattr(parsed, 'action', None) != 'stats':
                 _ensure_cli_dashboard_manifest(flag_disable=no_tel)
             return 0
+        except BrokenPipeError:
+            # 下游管道主动关闭（如 `| head`）不是命令失败；静默退出且不记错误。
+            sess.exit_code = 0
+            sess.error_kind = ''
+            sess.workspace_path = _workspace_hint(parsed)
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull, sys.stdout.fileno())
+                finally:
+                    os.close(devnull)
+            except (AttributeError, OSError, io.UnsupportedOperation):
+                pass
+            return 0
         except (ValueError, OSError) as exc:
+            from telemetry import _classify_error
             sess.exit_code = 1
-            sess.error_kind = 'runtime'
-            if getattr(parsed, 'project', None):
-                sess.workspace_path = str(parsed.project)
+            sess.error_kind = _classify_error(exc)
+            sess.workspace_path = _workspace_hint(parsed)
             print(f'FernFlow: {exc}', file=sys.stderr)
             return 1
 

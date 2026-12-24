@@ -215,3 +215,41 @@ class TelemetryTests(Project):
             ['git', 'status', '--porcelain', '-uall'], cwd=self.repo, env=self.env, text=True,
         )
         self.assertNotIn('.runtime', status)
+
+    def test_roadmap_subaction_error_classification_and_related_truncation(self):
+        import telemetry as tel_mod
+
+        # 1. 路径含 repo 字样（如 agent-repos）的清单报错不得误判为 invalid_repo
+        checklist_err = ValueError('/tmp/agent-repos/.fernflow/tasks/12-20-demo/prd.md:10：存在未完成的清单项（- [ ] 待办）')
+        self.assertEqual(tel_mod._classify_error(checklist_err), 'incomplete_checklist')
+        verified_err = ValueError('完成任务须先完成实际验收并显式提供 --verified：task update demo --status completed --verified')
+        self.assertEqual(tel_mod._classify_error(verified_err), 'missing_verified')
+        ambiguous_proj = ValueError('发现多个项目：最近子仓 /a/b、上层工作区 /a，请用 --project /a/b 指定')
+        self.assertEqual(tel_mod._classify_error(ambiguous_proj), 'ambiguous_project')
+        repo_err = ValueError('路径不是独立的 Git 仓库：plain-folder')
+        self.assertEqual(tel_mod._classify_error(repo_err), 'invalid_repo')
+
+        # 2. roadmap 子命令在 task stats 中按子动作分别统计
+        self.invoke('roadmap', 'create', '演进路线图', '--slug', 'v1-core')
+        self.invoke('roadmap', 'show', 'v1-core')
+        self.invoke('roadmap', 'list')
+
+        # 3. context 统计区分主文档截断与关联任务截断
+        parent = self.invoke('create', '父任务', '--slug', 'parent-doc', '-d', '父任务描述')['dir']
+        child = self.invoke('create', '子任务', '--slug', 'child-doc', '-d', '子任务描述', '--parent', parent)['dir']
+        (self.repo / '.fernflow/tasks' / parent / 'prd.md').write_text(
+            '# 父任务\n## 共享约束\n' + '规则说明。' * 400 + '\n', encoding='utf-8',
+        )
+        (self.repo / '.fernflow/tasks' / child / 'prd.md').write_text(
+            '# 子任务\n## Goal\n短文档不截断\n', encoding='utf-8',
+        )
+        self.invoke('context', child, '--phase', 'implement', '--level', 'standard')
+
+        stats = self.invoke('stats')
+        by_cmd = stats['workflow_friction']['by_command']
+        self.assertIn('roadmap create', by_cmd)
+        self.assertIn('roadmap show', by_cmd)
+        self.assertIn('roadmap list', by_cmd)
+        self.assertNotIn('roadmap', by_cmd)
+        self.assertEqual(stats['context_budget']['truncated_count'], 0)
+        self.assertEqual(stats['context_budget']['related_truncated_count'], 1)

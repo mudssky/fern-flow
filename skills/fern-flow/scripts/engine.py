@@ -225,8 +225,16 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     elif checkpoint is not None:
         record.setdefault('meta', {}).setdefault('fernflow', {})['checkpoint'] = checkpoint
     if args.status == 'completed':
-        if record['status'] != 'in_progress' or not args.verified:
-            raise ValueError('完成任务需要先实施，验收后显式提供 --verified')
+        if record['status'] != 'in_progress':
+            raise ValueError(
+                f"任务当前状态为 {record['status']}，完成任务需要先进入实施态："
+                f"task update {name} --status in_progress"
+            )
+        if not args.verified:
+            raise ValueError(
+                f"完成任务须先完成实际验收并显式提供 --verified："
+                f"task update {name} --status completed --verified"
+            )
         relations.ready(db.records, name, finishing=True)
         archive.check_complete(db.paths[name])
         from verify import check_verify_gate

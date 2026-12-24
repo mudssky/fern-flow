@@ -141,7 +141,10 @@ def _discover(cwd: Path) -> Path:
         if (_has_fernflow(directory) or _has_trellis(directory)
                 or any((directory / key).exists() for key in (*_LOCAL, *_SHARED))):
             if found is not None:
-                raise ValueError(f"发现多个项目 {found}、{directory}，请用 --project 指定")
+                raise ValueError(
+                    f"发现多个项目：最近子仓 {found}、上层工作区 {directory}，"
+                    f"请用 --project {found}（或 --project {directory}）指定，或设置 FERNFLOW_PROJECT"
+                )
             found = directory
     if cwd == home:
         raise ValueError("不能将用户主目录作为项目，请用 --project 指定")
@@ -371,17 +374,26 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
 def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             trellis: str | None = None, write: bool = False) -> Config:
     """从 cwd 或指定项目解析配置。write 只检查写入前置条件，绝不落盘。"""
-    explicit = project is not None
+    env_project = os.environ.get("FERNFLOW_PROJECT", "").strip()
+    if project is not None:
+        target_project: Path | None = project
+        project_source = "--project"
+    elif env_project:
+        target_project = Path(env_project)
+        project_source = "FERNFLOW_PROJECT"
+    else:
+        target_project = None
+        project_source = "discovery"
     try:
-        base = (cwd / project if project is not None else cwd).resolve(strict=True)
+        base = (cwd / target_project if target_project is not None else cwd).resolve(strict=True)
     except RuntimeError as exc:
         raise ValueError("项目路径存在符号链接循环") from exc
     if not base.is_dir():
         raise NotADirectoryError(str(base))
-    project = base if explicit else _discover(base)
+    project = base if target_project is not None else _discover(base)
     warnings: list[str] = []
     values = {"trellis": "ask", "language": "auto"}
-    sources = {"project": "--project" if explicit else "discovery",
+    sources = {"project": project_source,
                "trellis": "default", "language": "default"}
 
     commits = dict.fromkeys(COMMIT_GROUPS, True)

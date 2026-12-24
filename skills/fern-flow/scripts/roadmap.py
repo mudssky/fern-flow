@@ -582,7 +582,7 @@ def update_roadmap(
     elif external_ref is not None:
         record['external_ref'] = external_ref
     _save_roadmap(folder, record)
-    return _derive_roadmap_view(folder, record, db, detailed=True)
+    return _derive_roadmap_view(folder, record, db, detailed=False)
 
 
 def _sync_active_task_roadmap(
@@ -642,7 +642,7 @@ def add_milestone(
     record['milestones'] = milestones
     _save_roadmap(folder, record)
     _sync_active_task_roadmap(db, resolved_tasks, roadmap_id=str(record['id']), milestone_id=milestone_id)
-    return _derive_roadmap_view(folder, record, db, detailed=True)
+    return _derive_roadmap_view(folder, record, db, detailed=False)
 
 
 def add_tasks_to_milestone(
@@ -666,7 +666,7 @@ def add_tasks_to_milestone(
     target['tasks'] = [*target['tasks'], *added]
     _save_roadmap(folder, record)
     _sync_active_task_roadmap(db, added, roadmap_id=str(record['id']), milestone_id=milestone_id)
-    return _derive_roadmap_view(folder, record, db, detailed=True)
+    return _derive_roadmap_view(folder, record, db, detailed=False)
 
 
 def move_task_between_milestones(
@@ -693,7 +693,7 @@ def move_task_between_milestones(
     target['tasks'] = [*target['tasks'], resolved]
     _save_roadmap(folder, record)
     _sync_active_task_roadmap(db, [resolved], roadmap_id=str(record['id']), milestone_id=target_milestone_id)
-    return _derive_roadmap_view(folder, record, db, detailed=True)
+    return _derive_roadmap_view(folder, record, db, detailed=False)
 
 
 def remove_task_from_roadmap(
@@ -718,7 +718,7 @@ def remove_task_from_roadmap(
         raise ValueError(f'路线图 {roadmap_id} 中未包含任务：{resolved}')
     _save_roadmap(folder, record)
     _sync_active_task_roadmap(db, [resolved], roadmap_id=None, milestone_id=None)
-    return _derive_roadmap_view(folder, record, db, detailed=True)
+    return _derive_roadmap_view(folder, record, db, detailed=False)
 
 
 def validate_roadmaps(

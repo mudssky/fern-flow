@@ -74,3 +74,42 @@ class DualTrackCliTelemetryTest(Project):
         self.assertTrue(reg_file.is_file())
         reg = json.loads(reg_file.read_text(encoding='utf-8'))
         self.assertEqual(reg['apps']['fern-flow']['dir'], str(custom_dir.resolve()))
+
+    def test_app_version_classified_error_workspace_hash_and_broken_pipe(self):
+        from unittest import mock
+        import task as task_cli
+
+        # 1. 成功与失败事件均记录 app_version、workspace_hash 与细分 error_kind
+        created = self.invoke('create', '遥测校验', '--slug', 'tel-check', '-d', '验证版本与错误码')
+        self.invoke('update', created['dir'], '--status', 'completed', ok=False)
+        self.invoke('update', 'nonexistent-task', '--status', 'in_progress', ok=False)
+
+        cli_dir = cli_telemetry.app_telemetry_dir('fern-flow', env=self.env)
+        cli_files = sorted(cli_dir.glob('events-*.jsonl'))
+        self.assertEqual(len(cli_files), 1)
+        events = [
+            json.loads(line)
+            for line in cli_files[0].read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(events), 3)
+        for ev in events:
+            self.assertTrue(ev.get('app_version'), ev)
+            self.assertTrue(ev.get('workspace_hash'), ev)
+        self.assertEqual(events[1]['error_kind'], 'invalid_status')
+        self.assertEqual(events[2]['error_kind'], 'missing_target')
+
+        # 2. BrokenPipeError 静默退出返回 0，不记为失败事件
+        parsed = task_cli.parser().parse_args(['--project', str(self.repo), 'list'])
+        with mock.patch.dict('os.environ', self.env, clear=True):
+            with mock.patch('builtins.print', side_effect=BrokenPipeError):
+                rc = task_cli.main(parsed)
+        self.assertEqual(rc, 0)
+        events_after = [
+            json.loads(line)
+            for line in cli_files[0].read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(events_after[-1]['cmd'], 'list')
+        self.assertEqual(events_after[-1]['exit_code'], 0)
+        self.assertNotIn('error_kind', events_after[-1])

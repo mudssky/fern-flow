@@ -76,7 +76,7 @@ def _sections(text: str, topic: str):
     yield rank, start + 1, ''.join(lines[start:]).strip()
 
 
-def _excerpt(text: str, path: Path, topic: str, warnings: list[str], remaining: int) -> str:
+def _excerpt(text: str, path: Path, topic: str, warnings: list[str], remaining: int, *, level: str = 'standard') -> str:
     sections = [s for s in _sections(text, topic) if s[2]]
     current = topic in _VALID_PHASES
     if len(sections) > 1 and re.fullmatch(r'#\s+[^\n]+', sections[0][2]):
@@ -88,26 +88,36 @@ def _excerpt(text: str, path: Path, topic: str, warnings: list[str], remaining: 
             return ''
         selected = sections
     # 先为验收、共享约束等保留空间，再按原始顺序展示，重复标题也不丢失。
-    budget = min(remaining, 3000 if current else 900)
-    if current and selected:
+    # full 模式下关联项不再使用 900/600 小预算，放宽至与主文档同档，避免误报截断。
+    if current:
+        doc_cap, sec_cap = 4500, 3000
+    elif level == 'full':
+        doc_cap, sec_cap = 4500, 3000
+    else:
+        doc_cap, sec_cap = 1200, 800
+    budget = min(remaining, doc_cap)
+    # 仅小文档（<= 3000 字）免章节筛选直接返全文；更长文档按阶段挑章节，但放宽至 4500 字预算减少截断。
+    full_passthrough_cap = min(budget, 4500 if level == 'full' else 3000)
+    if (current or level == 'full') and selected:
         full_text = text.strip()
-        if len(full_text) <= budget:
+        if len(full_text) <= full_passthrough_cap:
             return full_text
     parts = []
     truncated = []
     for _, line, body in sorted(selected, key=lambda s: -s[0]):
         separator = 2 if parts else 0
-        limit = min(max(0, budget - separator), 2000 if current else 600)
+        limit = min(max(0, budget - separator), sec_cap)
         if len(body) > limit:
             truncated.append(line)
         if limit:
             parts.append((line, body[:limit]))
             budget -= separator + min(limit, len(body))
+    prefix = '' if current else '关联任务 '
     if truncated:
-        warnings.append(f'{path}:{min(truncated)} 起有章节截断或未加载，请补读原文')
+        warnings.append(f'{prefix}{path}:{min(truncated)} 起有章节截断或未加载，请补读原文')
     if len(selected) < len(sections):
         omitted = next(line for rank, line, _ in sections if not rank)
-        warnings.append(f'{path}:{omitted} 起有未选章节，按需补读')
+        warnings.append(f'{prefix}{path}:{omitted} 起有未选章节，按需补读')
     return '\n\n'.join(body for _, body in sorted(parts))
 
 
@@ -254,7 +264,8 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
             if level == 'brief':
                 continue
             if level == 'standard' and not remaining:
-                warnings.append(f'{path}：正文总预算已用尽，未加载，请按需补读原文')
+                prefix = '' if topic in _VALID_PHASES else '关联任务 '
+                warnings.append(f'{prefix}{path}：正文总预算已用尽，未加载，请按需补读原文')
                 continue
             try:
                 text = path.read_text(encoding='utf-8-sig')
@@ -265,7 +276,7 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
                 warnings.append(f'{path} 为空，需核实内容')
                 continue
             if level != 'full' or topic != phase:
-                text = _excerpt(text, path, topic, warnings, remaining)
+                text = _excerpt(text, path, topic, warnings, remaining, level=level)
             if level == 'standard':
                 remaining -= len(text)
             if text:

@@ -116,6 +116,8 @@ def _classify_error(exc: BaseException) -> str:
     """将异常映射为不含敏感路径或文本的稳定错误码。"""
     if isinstance(exc, TrellisChoiceRequired):
         return 'trellis_choice_required'
+    if isinstance(exc, BrokenPipeError):
+        return 'broken_pipe'
     if isinstance(exc, PermissionError):
         return 'permission_denied'
     if isinstance(exc, FileNotFoundError):
@@ -128,22 +130,33 @@ def _classify_error(exc: BaseException) -> str:
         return 'timeout'
     if isinstance(exc, ValueError):
         msg = str(exc)
+        low = msg.lower()
         if '链接' in msg:
             return 'symlink_rejected'
-        if '受保护分支' in msg or 'protected' in msg.lower():
+        if '受保护分支' in msg or 'protected' in low:
             return 'protected_branch'
-        if 'scope' in msg.lower():
-            return 'invalid_scope'
-        if '仓库' in msg or 'repo' in msg.lower():
-            return 'invalid_repo'
-        if '验证' in msg or 'verify' in msg.lower():
+        if '未完成的清单项' in msg or 'TBD 占位内容' in msg:
+            return 'incomplete_checklist'
+        if '发现多个项目' in msg or '请用 --project 指定' in msg:
+            return 'ambiguous_project'
+        if '显式提供 --verified' in msg:
+            return 'missing_verified'
+        if '验证' in msg or 'verify' in low:
             return 'verify_gate'
-        if '多个' in msg or '歧义' in msg:
+        if '尚未交付' in msg:
+            return 'dependency_not_ready'
+        if '多个' in msg or '歧义' in msg or '不唯一' in msg:
             return 'ambiguous_match'
         if '不存在' in msg or '未找到' in msg or '找不到' in msg or '缺失' in msg:
             return 'missing_target'
-        if '状态' in msg or 'status' in msg.lower():
+        if '状态' in msg or 'status' in low or '需要先实施' in msg or '请先验收并完成任务' in msg:
             return 'invalid_status'
+        if 'scope' in low:
+            return 'invalid_scope'
+        # 仅匹配真实仓库语义，避免路径段（如 agent-repos）误判为 invalid_repo。
+        if ('仓库' in msg or '子仓' in msg or '--repo' in low
+                or re.search(r'(?<![a-z0-9_/-])repo(?![a-z0-9_/-])', low)):
+            return 'invalid_repo'
         return 'validation_error'
     if isinstance(exc, OSError):
         return 'os_error'
@@ -176,6 +189,8 @@ def _subaction(args) -> str | None:
         return getattr(args, 'spec_action', None)
     if action == 'migrate':
         return getattr(args, 'migrate_action', None)
+    if action == 'roadmap':
+        return getattr(args, 'roadmap_action', None)
     if action == 'commit':
         return getattr(args, 'kind', None)
     if action == 'config':
@@ -201,12 +216,15 @@ def _summarize_args(args) -> list[str]:
     enum_flags = (
         ('level', '--level'), ('phase', '--phase'), ('status', '--status'),
         ('priority', '--priority'), ('resolution', '--resolution'),
-        ('mode', '--mode'), ('trellis_policy', '--trellis'),
+        ('mode', '--mode'), ('trellis_policy', '--trellis'), ('month', '--month'),
     )
     for attr, flag in enum_flags:
         val = _safe_token(getattr(args, attr, None), max_len=32)
         if val:
             summary.append(f'{flag}={val}')
+    limit_val = getattr(args, 'limit', None)
+    if isinstance(limit_val, int) and not isinstance(limit_val, bool):
+        summary.append(f'--limit={limit_val}')
     scope_val = _safe_token(getattr(args, 'scope', None), max_len=64)
     if scope_val and '/' not in scope_val and '\\' not in scope_val:
         summary.append(f'--scope={scope_val}')
@@ -313,7 +331,9 @@ def _warning_kinds(warnings: list[object]) -> list[str]:
     kinds: list[str] = []
     for item in warnings:
         text = str(item)
-        if '截断' in text or '总预算已用尽' in text:
+        if text.startswith('关联任务 ') and ('截断' in text or '总预算已用尽' in text):
+            kind = 'related_truncated'
+        elif '截断' in text or '总预算已用尽' in text:
             kind = 'truncated'
         elif '引用列表' in text or '仅列出前' in text:
             kind = 'refs_truncated'
@@ -379,6 +399,7 @@ def _extract_payload(cfg: Config, args, result: object, *, from_status: str | No
             'references_count': len(refs),
             'spec_refs': spec_refs,
             'truncated': 'truncated' in wkinds,
+            'related_truncated': 'related_truncated' in wkinds,
             'refs_truncated': 'refs_truncated' in wkinds,
             'missing_heading': 'missing_heading_or_empty' in wkinds,
             'warning_kinds': wkinds,
@@ -813,6 +834,7 @@ def compute_stats(
     # 3. 上下文预算与截断信号
     ctx_total = 0
     ctx_truncated = 0
+    ctx_related_truncated = 0
     ctx_missing_heading = 0
     ctx_refs_truncated = 0
     ctx_groups: dict[str, dict[str, float]] = defaultdict(
@@ -905,6 +927,8 @@ def compute_stats(
             ctx_total += 1
             if payload.get('truncated'):
                 ctx_truncated += 1
+            if payload.get('related_truncated'):
+                ctx_related_truncated += 1
             if payload.get('missing_heading'):
                 ctx_missing_heading += 1
             if payload.get('refs_truncated'):
@@ -1041,6 +1065,7 @@ def compute_stats(
         'context_budget': {
             'total_calls': ctx_total,
             'truncated_count': ctx_truncated,
+            'related_truncated_count': ctx_related_truncated,
             'truncation_rate': round(ctx_truncated / ctx_total, 4) if ctx_total else 0.0,
             'missing_heading_count': ctx_missing_heading,
             'refs_truncated_count': ctx_refs_truncated,

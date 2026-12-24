@@ -117,15 +117,22 @@ class RoadmapAndExternalRefTests(unittest.TestCase):
             '--target-version', 'v0.4.0',
         )
 
-        # 需求顺延：把 t_b 从 v0-3-core 挪到 v0-4-next
+        # 需求顺延：把 t_b 从 v0-3-core 挪到 v0-4-next（写操作默认返回精简视图，tasks 为目录名列表）
         moved = self.invoke('roadmap', 'move-task', 'v0-workbench', t_b, '--to', 'v0-4-next')
         by_ms = {m['id']: m for m in moved['milestones']}
         self.assertEqual(by_ms['v0-2-baseline']['status'], 'completed')
         self.assertEqual(by_ms['v0-2-baseline']['progress'], [1, 1])
         self.assertEqual(by_ms['v0-2-baseline']['archived_count'], 1)
-        self.assertEqual([t['dir'] for t in by_ms['v0-3-core']['tasks']], [t_a])
-        self.assertEqual([t['dir'] for t in by_ms['v0-4-next']['tasks']], [t_b])
+        self.assertEqual(by_ms['v0-3-core']['tasks'], [t_a])
+        self.assertEqual(by_ms['v0-4-next']['tasks'], [t_b])
         self.assertEqual(moved['progress'], [1, 3])
+
+        # roadmap show 仍返回完整任务对象视图，且写操作精简返回明显小于 show
+        shown = self.invoke('roadmap', 'show', 'v0-workbench')
+        shown_ms = {m['id']: m for m in shown['milestones']}
+        self.assertEqual([t['dir'] for t in shown_ms['v0-3-core']['tasks']], [t_a])
+        self.assertEqual([t['dir'] for t in shown_ms['v0-4-next']['tasks']], [t_b])
+        self.assertLess(len(json.dumps(moved, ensure_ascii=False)), len(json.dumps(shown, ensure_ascii=False)))
 
         # list --roadmap 只返回归属该路线图的活跃任务，日常修 bug 不在其中
         rm_tasks = self.invoke('list', '--roadmap', 'v0-workbench')

@@ -15,6 +15,9 @@ from storage import (
 )
 
 
+DEFAULT_ARCHIVED_LIST_LIMIT = 50
+
+
 def task_repos(record: dict) -> list[dict[str, str | None]]:
     """返回任务元数据中的具体 Git 仓库列表（无记录时为空列表）。"""
     raw = record.get('meta', {}).get('fernflow', {}).get('repos', [])
@@ -44,6 +47,8 @@ class Catalog:
         self.paths: dict[str, Path] = {}
         self.archived: set[str] = set()
         self.history: dict[str, Path] = {}
+        self.last_listing_total: int = 0
+        self.last_listing_truncated: bool = False
         self._scan(tasks, self.paths)
         for name in self.paths:
             self._read(name)
@@ -105,9 +110,11 @@ class Catalog:
         self._read(key)
         self.archived.add(key)
 
-    def load_history(self):
-        """仅在显式列出历史或恢复时加载全部归档元数据。"""
+    def load_history(self, *, month: str | None = None):
+        """仅在显式列出历史或恢复时加载全部或指定月份的归档元数据。"""
         for key in self.history.keys() - self.archived:
+            if month is not None and self.history[key].parent.name != month:
+                continue
             self._load_archive(key)
 
     def select(self, query: str, *, history: bool = False, either: bool = False) -> str:
@@ -149,11 +156,21 @@ class Catalog:
 
     def listing(self, history: bool, tree: bool, pending_archive: bool = False,
                 *, scope: str | None = None, repo: str | None = None,
-                roadmap: str | None = None) -> list[dict]:
-        """可按树形顺序附带深度，支持按 scope、具体 Git 仓库与路线图筛选。"""
+                roadmap: str | None = None, month: str | None = None,
+                limit: int | None = None) -> list[dict]:
+        """可按树形顺序附带深度，支持按 scope、具体 Git 仓库、路线图、归档月份筛选与条数上限。"""
+        if month is not None:
+            if not history:
+                raise ValueError('--month 仅可与 --archived 一同使用')
+            if not ARCHIVE_MONTH_RE.fullmatch(month):
+                raise ValueError(f'--month 格式必须为 YYYY-MM：{month}')
+        if limit is not None and (isinstance(limit, bool) or limit < 0):
+            raise ValueError('--limit 必须是非负整数（0 表示不限）')
         if history:
-            self.load_history()
+            self.load_history(month=month)
         keys = self.archived & self.records.keys() if history else self.records.keys() - self.archived
+        if month is not None:
+            keys = {k for k in keys if self.paths[k].parent.name == month}
         if pending_archive:
             keys = {k for k in keys if k not in self.archived and delivered(self.records[k])}
         if scope is not None:
@@ -174,6 +191,15 @@ class Catalog:
                 if self.records[k].get('meta', {}).get('fernflow', {}).get('roadmap') == want_rm
             }
         if not tree:
+            self.last_listing_total = len(keys)
+            if limit is not None and limit > 0 and len(keys) > limit:
+                self.last_listing_truncated = True
+                if history:
+                    ordered = sorted(keys, key=lambda k: (self.paths[k].parent.name, k), reverse=True)[:limit]
+                else:
+                    ordered = sorted(keys)[:limit]
+                return [self.summary(k) for k in ordered]
+            self.last_listing_truncated = False
             return [self.summary(k) for k in sorted(keys)]
         roots = sorted(k for k in keys if self.records[k]['parent'] not in keys)
         pending = [(k, 0) for k in reversed(roots + sorted(keys))]
@@ -185,6 +211,11 @@ class Catalog:
             seen.add(name)
             result.append(dict(self.summary(name), depth=depth))
             pending.extend((k, depth + 1) for k in reversed(self.records[name]['children']))
+        self.last_listing_total = len(result)
+        if limit is not None and limit > 0 and len(result) > limit:
+            self.last_listing_truncated = True
+            return result[:limit]
+        self.last_listing_truncated = False
         return result
 
     def verify(self, query: str | None, *, cfg=None) -> dict:

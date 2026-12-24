@@ -247,3 +247,27 @@ sys.addaudithook(record)
         self.assertNotIn(outside, opened)
         self.assertNotIn('OUTSIDE_BODY', str(data))
         self.assertTrue(data['warnings'])
+
+    def test_relaxed_standard_doc_cap_and_full_related_budget(self):
+        parent = self.create('parent-rel')
+        child = self.create('child-rel', '--parent', parent.name)
+        # 父任务共享约束约 1500 字：在 full 模式下不应再被旧的 900 字小预算误截断
+        parent_text = '# 父项\n## 共享约束\n' + '跨模块边界说明。' * 180 + '\n'
+        (parent / 'prd.md').write_text(parent_text, encoding='utf-8')
+        # 子任务含 3800 字相关章节（超旧 3000 上限但低于新 4500 上限，且单节 <= 3000）
+        child_text = (
+            '# 子项\n'
+            '## 需求\n' + '业务约束。' * 380 + '\n'
+            '## 验收标准\n' + '验收条件。' * 380 + '\n'
+        )
+        (child / 'prd.md').write_text(child_text, encoding='utf-8')
+
+        std = self.invoke('context', child.name, '--phase', 'implement', '--level', 'standard')
+        self.assertGreater(len(std['documents']['prd.md']), 3000)
+        self.assertFalse(any(str(child / 'prd.md') in w and '截断' in w for w in std['warnings']), std['warnings'])
+        self.assertTrue(any(w.startswith('关联任务 ') and '截断' in w for w in std['warnings']), std['warnings'])
+
+        full = self.invoke('context', child.name, '--phase', 'implement', '--level', 'full')
+        self.assertEqual(full['documents']['prd.md'].strip(), child_text.strip())
+        self.assertEqual(full['parents'][0]['documents']['prd.md'].strip(), parent_text.strip())
+        self.assertFalse(any('截断' in w for w in full['warnings']), full['warnings'])
