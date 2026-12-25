@@ -355,7 +355,9 @@ def _candidate_dir_prefixes(files: list[object], limit: int = 10) -> list[str]:
     for item in files:
         if not isinstance(item, str):
             continue
-        norm = item.strip().replace('\\', '/').lstrip('./')
+        norm = item.strip().replace('\\', '/')
+        while norm.startswith('./'):
+            norm = norm[2:]
         if not norm or norm.startswith('/') or '..' in Path(norm).parts:
             continue
         parts = [p for p in norm.split('/') if p]
@@ -445,14 +447,20 @@ def _extract_payload(cfg: Config, args, result: object, *, from_status: str | No
                     matched_sizes[m['rel']] = health['size_bytes']
                 if health.get('oversized'):
                     oversized_matched.append(m['rel'])
-        zero_hit = len(matched_specs) == 0
+        active_spec_count = result.get('active_spec_count')
+        has_active_count = isinstance(active_spec_count, int) and not isinstance(active_spec_count, bool)
+        no_active_specs = has_active_count and active_spec_count == 0
+        zero_hit = (not no_active_specs) and len(matched_specs) == 0
         payload = {
             'matched_specs': matched_specs,
             'matched_by_map': matched_by_map,
             'candidate_files_count': len(files),
             'fallback_used': zero_hit and bool(fallback_indexes),
             'zero_hit': zero_hit,
+            'no_active_specs': no_active_specs,
         }
+        if has_active_count:
+            payload['active_spec_count'] = active_spec_count
         if matched_sizes:
             payload['matched_sizes'] = matched_sizes
         if oversized_matched:
@@ -819,6 +827,7 @@ def compute_stats(
 
     # 1. Spec 召回与热度
     total_matches = 0
+    no_spec_count = 0
     zero_hit_count = 0
     fallback_count = 0
     match_hits: Counter[str] = Counter()
@@ -882,7 +891,9 @@ def compute_stats(
 
         if action == 'spec' and sub == 'match':
             total_matches += 1
-            if payload.get('zero_hit'):
+            if payload.get('no_active_specs'):
+                no_spec_count += 1
+            elif payload.get('zero_hit'):
                 zero_hit_count += 1
                 for d in payload.get('candidate_dirs', []) if isinstance(payload.get('candidate_dirs'), list) else []:
                     if isinstance(d, str):
@@ -1038,6 +1049,7 @@ def compute_stats(
     avg_cycle = round(sum(cycle_seconds) / len(cycle_seconds), 1) if cycle_seconds else None
     verify_total_cmds = verify_passed + verify_failed
 
+    evaluable_matches = total_matches - no_spec_count
     return {
         'schema_version': SCHEMA_VERSION,
         'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -1048,9 +1060,10 @@ def compute_stats(
         'malformed_lines': malformed,
         'spec_recall': {
             'total_matches': total_matches,
+            'no_spec_count': no_spec_count,
             'zero_hit_count': zero_hit_count,
             'fallback_count': fallback_count,
-            'zero_hit_rate': round(zero_hit_count / total_matches, 4) if total_matches else 0.0,
+            'zero_hit_rate': round(zero_hit_count / evaluable_matches, 4) if evaluable_matches else 0.0,
             'top_specs': top_specs,
             'zombie_specs': zombie_specs,
             'zero_hit_dirs': [{'dir': d, 'count': c} for d, c in zero_hit_dirs.most_common(15)],
@@ -1215,11 +1228,12 @@ def format_stats_text(stats: dict[str, object]) -> str:
     cb = stats['context_budget']  # type: ignore[index]
     flt = stats['filters']  # type: ignore[index]
     window = f"最近 {flt['days']} 天" if flt['days'] else '全部历史'
+    no_spec_note = f"，无活跃 Spec {sr['no_spec_count']} 次" if sr.get('no_spec_count') else ''
     lines = [
         f"FernFlow 运行统计（{window}，匹配事件 {stats['events_matched']} 条）",
         f"- 命令调用：{wf['total_commands']} 次，失败 {wf['failed_commands']} 次（失败率 {wf['failure_rate'] * 100:.1f}%）",
         f"- 上下文加载：{cb['total_calls']} 次，截断 {cb['truncated_count']} 次（截断率 {cb['truncation_rate'] * 100:.1f}%）",
-        f"- Spec 召回：{sr['total_matches']} 次，零命中 {sr['zero_hit_count']} 次（零命中率 {sr['zero_hit_rate'] * 100:.1f}%），僵尸 Spec {len(sr['zombie_specs'])} 篇",
+        f"- Spec 召回：{sr['total_matches']} 次{no_spec_note}，零命中 {sr['zero_hit_count']} 次（零命中率 {sr['zero_hit_rate'] * 100:.1f}%），僵尸 Spec {len(sr['zombie_specs'])} 篇",
         f"- Spec 体检：{sh['audit_runs']} 次，易碎 Spec {len(sh['fragile_specs'])} 篇，累计归档 {sh['archive_count']} 篇",
     ]
     if sr['top_specs']:
@@ -1239,6 +1253,7 @@ def format_stats_markdown(stats: dict[str, object]) -> str:
     cb = stats['context_budget']  # type: ignore[index]
     flt = stats['filters']  # type: ignore[index]
     window = f"最近 {flt['days']} 天" if flt['days'] else '全部历史'
+    no_spec_md = f"，无活跃 Spec：`{sr['no_spec_count']}`" if sr.get('no_spec_count') else ''
     out = [
         f"# FernFlow 运行统计报表（{window}）",
         '',
@@ -1248,7 +1263,7 @@ def format_stats_markdown(stats: dict[str, object]) -> str:
         '',
         '## 1. Spec 召回与热度',
         '',
-        f"- `spec match` 次数：`{sr['total_matches']}`，零命中：`{sr['zero_hit_count']}`（`{sr['zero_hit_rate'] * 100:.1f}%`），回退索引：`{sr['fallback_count']}`",
+        f"- `spec match` 次数：`{sr['total_matches']}`{no_spec_md}，零命中：`{sr['zero_hit_count']}`（`{sr['zero_hit_rate'] * 100:.1f}%`），回退索引：`{sr['fallback_count']}`",
         f"- 当前零命中僵尸 Spec：`{len(sr['zombie_specs'])}` 篇",
     ]
     if sr['top_specs']:

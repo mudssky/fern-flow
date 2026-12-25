@@ -8,7 +8,13 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from support import Project
+from support import Project, SKILL
+
+sys.path.insert(0, str(SKILL / 'scripts'))
+try:
+    import telemetry as tel_mod
+finally:
+    sys.path.pop(0)
 
 
 class TelemetryTests(Project):
@@ -217,8 +223,6 @@ class TelemetryTests(Project):
         self.assertNotIn('.runtime', status)
 
     def test_roadmap_subaction_error_classification_and_related_truncation(self):
-        import telemetry as tel_mod
-
         # 1. 路径含 repo 字样（如 agent-repos）的清单报错不得误判为 invalid_repo
         checklist_err = ValueError('/tmp/agent-repos/.fernflow/tasks/12-20-demo/prd.md:10：存在未完成的清单项（- [ ] 待办）')
         self.assertEqual(tel_mod._classify_error(checklist_err), 'incomplete_checklist')
@@ -253,3 +257,32 @@ class TelemetryTests(Project):
         self.assertNotIn('roadmap', by_cmd)
         self.assertEqual(stats['context_budget']['truncated_count'], 0)
         self.assertEqual(stats['context_budget']['related_truncated_count'], 1)
+
+    def test_spec_match_stats_distinguish_no_active_specs_from_zero_hit(self):
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, env=self.env, check=True)
+        self.invoke('create', '无规范仓测试', '--slug', 'no-spec-repo', '-d', '验证无 spec 目录口径')
+        self._write('src/app.py', 'x = 1\n')
+
+        # 1. 无 spec 目录时调用 spec match --git-diff：计入 no_spec_count，不拉高零命中率也不污染 zero_hit_dirs
+        self.invoke('spec', 'match', '--git-diff')
+        stats_empty = self.invoke('stats')
+        sr_empty = stats_empty['spec_recall']
+        self.assertEqual(sr_empty['total_matches'], 1)
+        self.assertEqual(sr_empty['no_spec_count'], 1)
+        self.assertEqual(sr_empty['zero_hit_count'], 0)
+        self.assertEqual(sr_empty['zero_hit_rate'], 0.0)
+        self.assertEqual(sr_empty['zero_hit_dirs'], [])
+        self.assertIn('无活跃 Spec', self._invoke_raw('stats', '--format', 'text'))
+        self.assertIn('无活跃 Spec', self._invoke_raw('stats', '--format', 'md'))
+
+        # 2. 引入 1 篇活跃 Spec 后，分别跑一次命中和一次真实零命中，零命中率分母剔除无 Spec 调用
+        self._write('.fernflow/spec/backend/api.md', '---\nstatus: active\nscope: ["src/api/**"]\n---\n# API\n')
+        self.invoke('spec', 'match', '--file', 'src/api/users.py')
+        self.invoke('spec', 'match', '--file', 'docs/guide.md')
+        stats_mixed = self.invoke('stats')
+        sr = stats_mixed['spec_recall']
+        self.assertEqual(sr['total_matches'], 3)
+        self.assertEqual(sr['no_spec_count'], 1)
+        self.assertEqual(sr['zero_hit_count'], 1)
+        self.assertEqual(sr['zero_hit_rate'], 0.5)
+        self.assertEqual(sr['zero_hit_dirs'], [{'dir': 'docs', 'count': 1}])

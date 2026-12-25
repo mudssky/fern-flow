@@ -374,6 +374,46 @@ def _scope_hits(candidates: list[str], scopes: list[object], repo_prefixes: list
     return hits
 
 
+_WORKFLOW_INTERNAL_PREFIXES = (
+    '.fernflow/tasks',
+    '.fernflow/roadmaps',
+    '.fernflow/.runtime',
+    '.fernflow/.backup',
+    '.trellis/tasks',
+    '.trellis/.runtime',
+)
+
+
+def _workflow_internal_prefixes(cfg: Config) -> tuple[str, ...]:
+    """收集当前项目下应从 git diff 匹配中排除的工作流内部数据目录前缀。"""
+    prefixes: list[str] = list(_WORKFLOW_INTERNAL_PREFIXES)
+    proj = cfg.project.resolve()
+    for candidate in (cfg.tasks, cfg.root / 'roadmaps', cfg.root / '.runtime', cfg.root / '.backup'):
+        try:
+            rel = candidate.resolve().relative_to(proj).as_posix().strip('/')
+        except (OSError, ValueError):
+            continue
+        if rel and rel != '.' and rel not in prefixes:
+            prefixes.append(rel)
+    return tuple(prefixes)
+
+
+def _norm_rel_path(raw: str) -> str:
+    """规范化相对路径：统一斜杠并仅剥离 './' 前缀，保留 .github/.fernflow 等点目录。"""
+    norm = raw.strip().replace('\\', '/')
+    while norm.startswith('./'):
+        norm = norm[2:]
+    return norm
+
+
+def _is_workflow_internal_path(rel_path: str, prefixes: tuple[str, ...] = _WORKFLOW_INTERNAL_PREFIXES) -> bool:
+    """判断相对路径是否属于 FernFlow / Trellis 自身任务、路线图或运行期数据目录。"""
+    norm = _norm_rel_path(rel_path)
+    if not norm:
+        return False
+    return any(norm == p or norm.startswith(f'{p}/') for p in prefixes)
+
+
 def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool = False,
                 repos: list[str] | None = None, task_name: str | None = None,
                 max_lines: int | None = None, max_bytes: int | None = None,
@@ -387,7 +427,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
     warnings = list(cfg.warnings)
     candidates: list[str] = []
     for raw in files or ():
-        norm = raw.strip().replace('\\', '/').lstrip('./')
+        norm = _norm_rel_path(raw).lstrip('/')
         if norm and norm not in candidates:
             candidates.append(norm)
 
@@ -413,6 +453,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
             target_entries = [detected]
 
     has_repo_targets = bool(target_entries or target_queries)
+    internal_prefixes = _workflow_internal_prefixes(cfg)
     if git_diff or not candidates:
         if target_entries:
             for entry in target_entries:
@@ -423,17 +464,24 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
                 if not repo_dir.is_dir():
                     continue
                 for changed in git_changed_files(repo_dir):
+                    if _is_workflow_internal_path(changed):
+                        continue
                     full = changed if rel_repo == '.' else f'{rel_repo}/{changed}'
+                    if _is_workflow_internal_path(full, internal_prefixes):
+                        continue
                     if full not in candidates:
                         candidates.append(full)
         elif not target_queries:
             for path in git_changed_files(cfg.project):
+                if _is_workflow_internal_path(path, internal_prefixes):
+                    continue
                 if path not in candidates:
                     candidates.append(path)
 
     docs = _safe_walk(cfg.spec, warnings, include_archived=False)
     matched = []
     fallback_indexes = []
+    active_spec_count = 0
     today = date.today()
     top_dirs: set[str] | None = None
     repo_top_cache: dict[Path, set[str]] = {}
@@ -453,6 +501,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
         status = meta.get('status', 'active')
         if status != 'active':
             continue
+        active_spec_count += 1
         spec_repos = extract_spec_repos(meta)
         scopes = meta.get('scope')
         has_scopes = isinstance(scopes, list) and bool(scopes)
@@ -519,6 +568,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
 
     payload = {
         'spec_root': str(cfg.spec),
+        'active_spec_count': active_spec_count,
         'files': candidates,
         'matched': matched,
         'fallback_indexes': fallback_indexes,

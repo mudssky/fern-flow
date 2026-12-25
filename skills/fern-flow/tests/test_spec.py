@@ -320,4 +320,30 @@ class SpecGovernanceTests(Project):
         self.assertIn('参见正文混排链接 [Old One](./old1.md) 需人工复核。', idx_after)
         self.assertIn('- [Fence Example](./old1.md)', idx_after)
 
+    def test_spec_match_filters_workflow_internal_paths_and_reports_active_count(self):
+        self._init_git()
+        created = self.invoke('create', '过滤测试任务', '--slug', 'filter-demo', '-d', '测试内部目录过滤')
+        self.invoke('roadmap', 'create', '过滤路线图', '--slug', 'v1-filter')
+        self._write('src/app.py', 'print(1)\n')
+
+        # 1. 无 spec 目录时 active_spec_count 为 0，且 --git-diff 自动忽略 .fernflow 内部任务/路线图变更
+        no_spec = self.invoke('spec', 'match', '--git-diff')
+        self.assertEqual(no_spec['active_spec_count'], 0)
+        self.assertEqual(no_spec['matched'], [])
+        self.assertIn('src/app.py', no_spec['files'])
+        self.assertFalse(any(f.startswith('.fernflow/tasks/') or f.startswith('.fernflow/roadmaps/') for f in no_spec['files']))
+
+        # 2. 显式 --file 仍尊重用户输入，不做静默过滤
+        explicit_task_doc = f".fernflow/tasks/{created['dir']}/prd.md"
+        explicit = self.invoke('spec', 'match', '--file', explicit_task_doc)
+        self.assertIn(explicit_task_doc, explicit['files'])
+
+        # 3. active_spec_count 仅计活跃非 index.md 文档
+        self._write('.fernflow/spec/backend/index.md', '- [API](./api.md)\n')
+        self._write('.fernflow/spec/backend/api.md', '---\nstatus: active\nscope: ["src/**"]\n---\n# API\n')
+        self._write('.fernflow/spec/backend/old.md', '---\nstatus: deprecated\nscope: ["src/**"]\n---\n# Old\n')
+        with_spec = self.invoke('spec', 'match', '--git-diff')
+        self.assertEqual(with_spec['active_spec_count'], 1)
+        self.assertEqual([m['rel'] for m in with_spec['matched']], ['backend/api.md'])
+
 
