@@ -286,3 +286,89 @@ class TelemetryTests(Project):
         self.assertEqual(sr['zero_hit_count'], 1)
         self.assertEqual(sr['zero_hit_rate'], 0.5)
         self.assertEqual(sr['zero_hit_dirs'], [{'dir': 'docs', 'count': 1}])
+
+    def test_feedback_single_source_recording_query_sanitization_and_degradation(self):
+        # 1. 未初始化目录中调用 feedback add：安全降级 skipped，不偷偷建 .fernflow/
+        skipped_uninit = self.invoke(
+            'feedback', 'add', '--category', 'doc', '--summary', '文档示例缺少多仓参数说明',
+        )
+        self.assertEqual(skipped_uninit['status'], 'skipped')
+        self.assertEqual(skipped_uninit['reason'], 'runtime_unavailable')
+        self.assertFalse((self.repo / '.fernflow').exists())
+
+        # 2. 初始化任务库后，feedback add 单一真源写入 .runtime/events-YYYY-MM.jsonl（兼容 Askify 事件结构）
+        created = self.invoke('create', '反馈链路测试', '--slug', 'fb-demo', '-d', '验证单一真源反馈')
+        rec1 = self.invoke(
+            'feedback', 'add',
+            '--category', 'cli',
+            '--severity', 'high',
+            '--cmd', 'update',
+            '--task', created['dir'],
+            '--summary', '收尾报错时希望一次给出完整前置步骤',
+            '--suggestion', '在报错里明确区分状态不足和缺少 --verified',
+        )
+        self.assertEqual(rec1['status'], 'recorded')
+        self.assertEqual(rec1['task'], created['dir'])
+
+        self._invoke_raw(
+            'feedback', 'add',
+            '--category', 'doc',
+            '--severity', 'low',
+            '--summary', 'finish.md 关于 spec match 的跳过条件可以更简短',
+            env_extra={'CLAUDECODE': '1'},
+        )
+
+        log_files = sorted((self.repo / '.fernflow/.runtime').glob('events-*.jsonl'))
+        self.assertEqual(len(log_files), 1)
+        lines_before = log_files[0].read_text(encoding='utf-8').splitlines()
+        fb_events = [json.loads(line) for line in lines_before if '"action":"feedback"' in line]
+        self.assertEqual(len(fb_events), 2)
+        self.assertEqual(fb_events[0]['action'], 'feedback')
+        self.assertEqual(fb_events[0]['subaction'], 'add')
+        self.assertEqual(fb_events[0]['task_id'], created['dir'])
+        self.assertEqual(fb_events[0]['payload']['category'], 'cli')
+        self.assertEqual(fb_events[0]['payload']['severity'], 'high')
+        self.assertEqual(fb_events[0]['payload']['cmd'], 'update')
+        self.assertIn('前置步骤', fb_events[0]['payload']['summary'])
+
+        # 3. feedback list 支持筛选与多格式输出，且自身不追加事件
+        listed = self.invoke('feedback', 'list')
+        self.assertEqual(listed['total_matched'], 2)
+        self.assertEqual(listed['returned'], 2)
+        self.assertEqual(listed['items'][0]['category'], 'doc')  # 最新在前
+        self.assertEqual(listed['items'][0]['host'], 'claude')
+
+        filtered = self.invoke('feedback', 'list', '--category', 'cli', '--severity', 'high')
+        self.assertEqual(filtered['total_matched'], 1)
+        self.assertEqual(filtered['items'][0]['task_id'], created['dir'])
+
+        text_out = self._invoke_raw('feedback', 'list', '--format', 'text')
+        self.assertIn('共匹配 2 条反馈', text_out)
+        md_out = self._invoke_raw('feedback', 'list', '--format', 'md')
+        self.assertIn('## FernFlow Agent 反馈', md_out)
+        self.assertEqual(len(log_files[0].read_text(encoding='utf-8').splitlines()), len(lines_before))
+
+        # 4. task stats 同步汇总 feedback_count
+        stats = self.invoke('stats')
+        self.assertEqual(stats['workflow_friction']['feedback_count'], 2)
+        self.assertIn('Agent 反馈：2 条', self._invoke_raw('stats', '--format', 'text'))
+        self.assertIn('Agent 反馈：`2` 条', self._invoke_raw('stats', '--format', 'md'))
+
+        # 5. 敏感凭据、超长文本与空摘要均拒绝写入
+        self.invoke('feedback', 'add', '--category', 'bug', '--summary', '   ', ok=False)
+        self.invoke('feedback', 'add', '--category', 'bug', '--summary', '长' * 301, ok=False)
+        for secret_text in (
+            '泄露了 sk-live-9876543210 请处理',
+            '凭据 ghp_abcdef123456 不应写入',
+            'url https://user:pass123@example.com/repo 报错',
+            '参数 api_key=mysecretvalue123 失败',
+        ):
+            with self.subTest(secret_text=secret_text):
+                self.invoke('feedback', 'add', '--category', 'bug', '--summary', secret_text, ok=False)
+
+        # 6. telemetry.enabled=false 时降级 skipped 且不新增反馈事件
+        self._write('.fernflow/config.json', json.dumps({'version': 1, 'telemetry': {'enabled': False}}))
+        skipped_disabled = self.invoke('feedback', 'add', '--category', 'idea', '--summary', '关闭遥测时跳过')
+        self.assertEqual(skipped_disabled['status'], 'skipped')
+        self.assertEqual(skipped_disabled['reason'], 'telemetry_disabled')
+        self.assertEqual(len(self.invoke('feedback', 'list')['items']), 2)

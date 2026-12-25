@@ -296,3 +296,21 @@ class TestEngine(Project):
         err_list = self.invoke('update', name, '--status', 'completed', '--verified', ok=False)
         self.assertIn('3 项未完成的清单项', err_list)
         self.assertIn('3, 4, 5', err_list)
+
+    def test_feedback_hint_only_emitted_on_completion_when_enabled(self):
+        # 1. 默认 off：completed 返回不含 feedback_hint
+        t1 = self.invoke('create', '默认关闭反馈', '--slug', 'fb-off', '-d', '验证默认零开销')['dir']
+        self.invoke('update', t1, '--status', 'in_progress')
+        done_off = self.invoke('update', t1, '--status', 'completed', '--verified')
+        self.assertNotIn('feedback_hint', done_off)
+
+        # 2. 开启 on-friction：in_progress 不弹，completed --verified 才弹 feedback_hint
+        (self.repo / '.fernflow/config.json').write_text(
+            json.dumps({'version': 1, 'feedback': {'mode': 'on-friction'}}), encoding='utf-8',
+        )
+        t2 = self.invoke('create', '开启反馈提示', '--slug', 'fb-on', '-d', '验证条件提示')['dir']
+        started = self.invoke('update', t2, '--status', 'in_progress')
+        self.assertNotIn('feedback_hint', started)
+        done_on = self.invoke('update', t2, '--status', 'completed', '--verified')
+        self.assertIn('feedback_hint', done_on)
+        self.assertIn('task feedback add', done_on['feedback_hint'])

@@ -245,6 +245,24 @@ def parser() -> argparse.ArgumentParser:
     stats.add_argument('--limit', type=int, default=50, help='配合 --events 限制返回条数，默认 50')
     stats.add_argument('--prune', action='store_true', help='预览或清理超出保留天数的旧月份事件日志')
     stats.add_argument('--apply', action='store_true', help='配合 --prune 执行删除（省略时仅预览）')
+    feedback = sub('feedback', help='记录或查看 Agent 使用 FernFlow 的体验反馈（单一真源落盘 .runtime 事件日志）')
+    fb_cmds = feedback.add_subparsers(dest='feedback_action', required=True)
+    fb_add = fb_cmds.add_parser('add', allow_abbrev=False, help='记录一条脱敏的 FernFlow 使用摩擦或改进建议')
+    fb_add.add_argument('--category', choices=['cli', 'doc', 'workflow', 'bug', 'idea'], required=True,
+                        help='反馈分类：cli / doc / workflow / bug / idea')
+    fb_add.add_argument('--severity', choices=['low', 'medium', 'high'], default='medium',
+                        help='摩擦严重度，默认 medium')
+    fb_add.add_argument('--summary', required=True, help='具体摩擦点简述（≤300 字符，不含敏感信息）')
+    fb_add.add_argument('--cmd', help='相关子命令（如 update / context / roadmap）')
+    fb_add.add_argument('--suggestion', help='可选改进建议（≤300 字符，不含敏感信息）')
+    fb_add.add_argument('--task', help='可选关联任务 ID')
+    fb_list = fb_cmds.add_parser('list', allow_abbrev=False, help='查看当前项目运行期日志中的 Agent 反馈')
+    fb_list.add_argument('--days', type=int, default=None, help='时间窗口天数（默认 90，0 表示全部历史）')
+    fb_list.add_argument('--category', choices=['cli', 'doc', 'workflow', 'bug', 'idea'], help='按分类筛选')
+    fb_list.add_argument('--severity', choices=['low', 'medium', 'high'], help='按严重度筛选')
+    fb_list.add_argument('--host', help='按运行宿主筛选（如 claude/codex/omp/cli）')
+    fb_list.add_argument('--limit', type=int, default=50, help='最多返回条数，默认 50')
+    fb_list.add_argument('--format', choices=['json', 'text', 'md'], default='json', help='输出格式，默认 json')
     return cli
 
 
@@ -256,6 +274,9 @@ def _dispatch(cfg, args: argparse.Namespace):
     if args.action == 'stats':
         from telemetry import run_stats
         return run_stats(cfg, args)
+    if args.action == 'feedback':
+        from telemetry import run_feedback
+        return run_feedback(cfg, args)
     if args.action == 'migrate':
         if args.migrate_action == 'import':
             from migrate_import import import_tasks
@@ -513,7 +534,7 @@ _FERN_FLOW_DASHBOARD_MANIFEST = {
 
 def _cli_cmd_name(parsed: argparse.Namespace) -> str:
     action = str(getattr(parsed, 'action', '') or 'root')
-    for attr in ('spec_action', 'migrate_action', 'roadmap_action'):
+    for attr in ('spec_action', 'migrate_action', 'roadmap_action', 'feedback_action'):
         sub = getattr(parsed, attr, None)
         if sub:
             return f'{action} {sub}'
@@ -522,7 +543,8 @@ def _cli_cmd_name(parsed: argparse.Namespace) -> str:
 
 def _cli_flag_names(parsed: argparse.Namespace) -> list[str]:
     names: list[str] = []
-    skip = {'action', 'spec_action', 'migrate_action', 'roadmap_action', 'name', 'target', 'kind', 'query', 'message'}
+    skip = {'action', 'spec_action', 'migrate_action', 'roadmap_action', 'feedback_action',
+            'name', 'target', 'kind', 'query', 'message'}
     for k, v in vars(parsed).items():
         if k in skip or v is None or v is False or v == [] or v == '':
             continue
@@ -574,6 +596,12 @@ def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> Non
             sess.record_extra('level', str(parsed.level))
         if getattr(parsed, 'phase', None):
             sess.record_extra('phase', str(parsed.phase))
+    if getattr(parsed, 'action', None) == 'feedback' and getattr(parsed, 'feedback_action', None) == 'add':
+        if isinstance(result, dict):
+            if result.get('category'):
+                sess.record_extra('category', str(result['category']))
+            if result.get('severity'):
+                sess.record_extra('severity', str(result['severity']))
     sess.workspace_path = _workspace_hint(parsed)
 
 
@@ -594,13 +622,17 @@ def main(args: argparse.Namespace | None = None) -> int:
     parsed = args or parser().parse_args()
     import cli_telemetry
     no_tel = bool(getattr(parsed, 'no_telemetry', False))
+    is_feedback_list = (
+        getattr(parsed, 'action', None) == 'feedback'
+        and getattr(parsed, 'feedback_action', None) == 'list'
+    )
 
     with cli_telemetry.track_command(
         'fern-flow',
         _cli_cmd_name(parsed),
         app_version=_resolve_app_version(),
         flags=_cli_flag_names(parsed),
-        flag_disable=no_tel,
+        flag_disable=no_tel or is_feedback_list,
     ) as sess:
         try:
             result = execute(parsed)
@@ -610,7 +642,7 @@ def main(args: argparse.Namespace | None = None) -> int:
                 print(str(result))
             else:
                 print(json.dumps(result, ensure_ascii=False, default=str))
-            if getattr(parsed, 'action', None) != 'stats':
+            if getattr(parsed, 'action', None) != 'stats' and not is_feedback_list:
                 _ensure_cli_dashboard_manifest(flag_disable=no_tel)
             return 0
         except BrokenPipeError:

@@ -45,6 +45,10 @@ _TELEMETRY_DEFAULTS = {
     "enabled": True,
     "retentionDays": 0,
 }
+_FEEDBACK_MODES = ("off", "on-friction", "always")
+_FEEDBACK_DEFAULTS = {
+    "mode": "off",
+}
 _SPEC_CONFIG_DEFAULTS = {
     "maxLines": 400,
     "maxBytes": 20480,
@@ -86,6 +90,7 @@ class Config:
     workspace: dict[str, object]
     push: dict[str, object]
     telemetry: dict[str, object]
+    feedback: dict[str, object]
     spec_config: dict[str, int]
     sources: dict[str, str]
     warnings: list[str]
@@ -277,7 +282,7 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
     paths = data.get("paths", {})
     known_top = {"version", "root", "language", "trellis", "paths", "verify",
                  "execution", "review", "stageHooks", "workspace", "push",
-                 "telemetry", "spec", *COMMIT_GROUPS}
+                 "telemetry", "feedback", "spec", *COMMIT_GROUPS}
     unknown = data.keys() - known_top
     unknown.update(f"paths.{key}" for key in paths.keys() - {"tasks", "spec"})
     if unknown:
@@ -361,6 +366,13 @@ def _read(path: Path, warnings: list[str]) -> dict[str, object]:
             raise ValueError(f"{path} 的 telemetry 必须是仅支持 {', '.join(sorted(allowed_tel))} 的 JSON 对象")
         for tel_key, tel_val in telemetry.items():
             values[f"telemetry.{tel_key}"] = tel_val
+    if "feedback" in data:
+        fb = data["feedback"]
+        allowed_fb = set(_FEEDBACK_DEFAULTS)
+        if not isinstance(fb, dict) or fb.keys() - allowed_fb:
+            raise ValueError(f"{path} 的 feedback 必须是仅支持 {', '.join(sorted(allowed_fb))} 的 JSON 对象")
+        for fb_key, fb_val in fb.items():
+            values[f"feedback.{fb_key}"] = fb_val
     if "spec" in data:
         spec_cfg = data["spec"]
         allowed_spec = set(_SPEC_CONFIG_DEFAULTS)
@@ -410,6 +422,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     push_cfg: dict[str, object] = {k: (list(v) if isinstance(v, list) else v)
                                    for k, v in _PUSH_DEFAULTS.items()}
     telemetry_cfg: dict[str, object] = dict(_TELEMETRY_DEFAULTS)
+    feedback_cfg: dict[str, object] = dict(_FEEDBACK_DEFAULTS)
     spec_cfg: dict[str, int] = dict(_SPEC_CONFIG_DEFAULTS)
     sources.update({f"{group}.commit": "default" for group in commits})
     sources.update({f"{mode}.updateSpec": "default" for mode in update_spec})
@@ -422,6 +435,7 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     sources["workspace.sharedSpec"] = "default"
     sources.update({f"push.{key}": "default" for key in push_cfg})
     sources.update({f"telemetry.{key}": "default" for key in telemetry_cfg})
+    sources.update({f"feedback.{key}": "default" for key in feedback_cfg})
     sources.update({f"spec.{key}": "default" for key in spec_cfg})
 
     def apply(fields: dict, source: str) -> None:
@@ -526,6 +540,11 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                         raise ValueError(f"{source} 的 {key} 必须是非负整数")
                 telemetry_cfg[tel_key] = value
+            elif key.startswith("feedback."):
+                fb_key = key.removeprefix("feedback.")
+                if fb_key == "mode" and (not isinstance(value, str) or value not in _FEEDBACK_MODES):
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_FEEDBACK_MODES)} 之一")
+                feedback_cfg[fb_key] = value
             elif key.startswith("spec."):
                 spec_key = key.removeprefix("spec.")
                 if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -557,6 +576,8 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
             apply({key: os.environ[env]}, env)
         if arg is not None:
             apply({key: arg}, f"--{key}")
+    if "FERNFLOW_FEEDBACK" in os.environ:
+        apply({"feedback.mode": os.environ["FERNFLOW_FEEDBACK"].strip()}, "FERNFLOW_FEEDBACK")
 
     policy = values["trellis"]
     existing = _has_trellis(project)
@@ -608,5 +629,22 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
     }
     return Config(project, dirs["root"], tasks, spec, policy, values["language"],
                   commits, update_spec, verify_cfg, execution_cfg, review_cfg,
-                  stage_hooks, workspace_cfg, push_cfg, telemetry_cfg, spec_cfg,
-                  sources, warnings)
+                  stage_hooks, workspace_cfg, push_cfg, telemetry_cfg, feedback_cfg,
+                  spec_cfg, sources, warnings)
+
+
+def feedback_hint(cfg: Config) -> str | None:
+    """按生效 feedback.mode 返回收尾阶段给 Agent 的轻量反馈提示；关闭时返回 None。"""
+    mode = str(cfg.feedback.get("mode", "off"))
+    if mode == "on-friction":
+        return (
+            "若本次任务中遇到 FernFlow 命令报错、文档不清或流程摩擦，请用 "
+            "task feedback add --category cli|doc|workflow|bug|idea --summary \"<简述>\" 记录；"
+            "一路顺畅请跳过，勿写进业务 PRD。"
+        )
+    if mode == "always":
+        return (
+            "请用 task feedback add --category cli|doc|workflow|bug|idea --summary \"<简述>\" "
+            "简短记录本次使用 FernFlow 的体验或改进建议，勿写进业务 PRD。"
+        )
+    return None

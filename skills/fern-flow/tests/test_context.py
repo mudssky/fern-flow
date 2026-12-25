@@ -271,3 +271,21 @@ sys.addaudithook(record)
         self.assertEqual(full['documents']['prd.md'].strip(), child_text.strip())
         self.assertEqual(full['parents'][0]['documents']['prd.md'].strip(), parent_text.strip())
         self.assertFalse(any('截断' in w for w in full['warnings']), full['warnings'])
+
+    def test_finish_context_emits_feedback_hint_only_when_configured(self):
+        folder = self.create('fb-ctx')
+        # 1. 默认 off：finish context 不含 feedback_hint
+        ctx_off = self.invoke('context', folder.name, '--phase', 'finish')
+        self.assertNotIn('feedback_hint', ctx_off)
+
+        # 2. 开启 on-friction：finish standard/full 附带 feedback_hint，brief 与 implement 不附带
+        (self.root / 'config.json').write_text(
+            json.dumps({'version': 1, 'feedback': {'mode': 'on-friction'}}), encoding='utf-8',
+        )
+        ctx_finish = self.invoke('context', folder.name, '--phase', 'finish', '--level', 'standard')
+        self.assertIn('feedback_hint', ctx_finish)
+        self.assertIn('task feedback add', ctx_finish['feedback_hint'])
+        ctx_brief = self.invoke('context', folder.name, '--phase', 'finish', '--level', 'brief')
+        self.assertNotIn('feedback_hint', ctx_brief)
+        ctx_impl = self.invoke('context', folder.name, '--phase', 'implement', '--level', 'standard')
+        self.assertNotIn('feedback_hint', ctx_impl)

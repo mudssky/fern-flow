@@ -24,7 +24,7 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 - 独立审查与阶段挂钩 → [Review](references/review.md)（`task context <任务> --phase review`、`task plan`）。
 - 验收、收尾、取消、恢复 → [Finish](references/finish.md)。收尾顺序：`in_progress` → 勾完清单 → `task update <ID> --status completed --verified` → `task archive <ID>`（前一步失败即停，不串跑）。**验收通过后、提交前必查规范**，不提交也须说明结论和理由。协作批末只问一次归档。
 - 规范候选、体检或归档 → [Update Spec](references/update-spec.md)（`task spec match / audit / archive`）；独立批量大扫除 → [Spec Clean](references/clean-spec.md)。按授权与 `updateSpec` 写入；初始化与整篇归档需明示。
-- 运行统计与调用回顾 → `task stats [--days 90] [--format json|text|md]`（原始事件下钻加 `--events`，清理旧月日志用 `--prune`）。
+- 运行统计与调用回顾 → `task stats [--days 90] [--format json|text|md]`（原始事件下钻加 `--events`，清理旧月日志用 `--prune`）；Agent 体验反馈用 `task feedback add / list`。
 
 拆分或集成见[任务关系](references/hierarchy.md)，策略见[配置](references/configuration.md)，提交见[提交规则](references/commits.md)，从 Trellis 迁移见[迁移指南](references/migrate-trellis.md)。缺失按来源补读，只报实际结果。
 

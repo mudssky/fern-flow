@@ -9,7 +9,7 @@ from pathlib import Path
 import archive
 import relations
 from catalog import Catalog
-from config import Config
+from config import Config, feedback_hint
 from repos import (dedupe_repos, detect_cwd_repo, infer_scope_from_repos,
                    resolve_repo_input, validate_scope_name)
 from storage import TASK_DIR_RE, check_name, is_link, new_task, save_tasks
@@ -309,4 +309,9 @@ def mutate(cfg: Config, args) -> dict:
             else:
                 guard(cfg, name, args.action, db.records[name])
                 _move(db, args, name)
-        return dict(db.summary(name), path=str(db.paths[name]))
+        res = dict(db.summary(name), path=str(db.paths[name]))
+        if args.action == 'update' and args.status == 'completed':
+            hint = feedback_hint(cfg)
+            if hint:
+                res['feedback_hint'] = hint
+        return res

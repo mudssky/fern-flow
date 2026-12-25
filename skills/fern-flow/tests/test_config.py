@@ -296,3 +296,48 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual((cli_cfg.project, cli_cfg.root), (self.project, self.project / 'shared'))
             self.assertEqual(cli_cfg.sources['project'], '--project')
 
+    def test_feedback_layered_config_env_override_and_validation(self):
+        # 1. 默认 off
+        default_cfg = config.resolve(self.project)
+        self.assertEqual(default_cfg.feedback, {'mode': 'off'})
+        self.assertEqual(default_cfg.sources['feedback.mode'], 'default')
+        self.assertIsNone(config.feedback_hint(default_cfg))
+
+        # 2. 用户级全局配置 -> 项目共享 -> 项目本机 -> FERNFLOW_FEEDBACK 逐层覆盖
+        user = config._user_config()
+        shared = self.project / '.fernflow/config.json'
+        local = self.project / '.fernflow/config.local.json'
+        self.put(user, {'version': 1, 'feedback': {'mode': 'on-friction'}})
+        user_cfg = config.resolve(self.project)
+        self.assertEqual(user_cfg.feedback, {'mode': 'on-friction'})
+        self.assertEqual(user_cfg.sources['feedback.mode'], str(user))
+        self.assertIn('task feedback add', config.feedback_hint(user_cfg) or '')
+
+        self.put(shared, {'version': 1, 'feedback': {'mode': 'always'}})
+        shared_cfg = config.resolve(self.project)
+        self.assertEqual(shared_cfg.feedback, {'mode': 'always'})
+        self.assertEqual(shared_cfg.sources['feedback.mode'], str(shared))
+
+        self.put(local, {'version': 1, 'feedback': {'mode': 'off'}})
+        local_cfg = config.resolve(self.project)
+        self.assertEqual(local_cfg.feedback, {'mode': 'off'})
+        self.assertEqual(local_cfg.sources['feedback.mode'], str(local))
+        self.assertIsNone(config.feedback_hint(local_cfg))
+
+        with patch.dict(os.environ, FERNFLOW_FEEDBACK='on-friction'):
+            env_cfg = config.resolve(self.project)
+            self.assertEqual(env_cfg.feedback, {'mode': 'on-friction'})
+            self.assertEqual(env_cfg.sources['feedback.mode'], 'FERNFLOW_FEEDBACK')
+
+        # 3. 非法值与未知字段严格拒绝
+        for bad in (
+            {'feedback': 'on-friction'},
+            {'feedback': {'mode': 'sometimes'}},
+            {'feedback': {'mode': True}},
+            {'feedback': {'unknownKey': 1}},
+        ):
+            with self.subTest(bad=bad):
+                self.put(local, bad)
+                with self.assertRaises(ValueError):
+                    config.resolve(self.project)
+

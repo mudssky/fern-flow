@@ -113,3 +113,26 @@ class DualTrackCliTelemetryTest(Project):
         self.assertEqual(events_after[-1]['cmd'], 'list')
         self.assertEqual(events_after[-1]['exit_code'], 0)
         self.assertNotIn('error_kind', events_after[-1])
+
+    def test_feedback_add_records_only_lightweight_tags_and_list_is_excluded(self):
+        self.invoke('create', '反馈遥测边界', '--slug', 'fb-tel', '-d', '验证 cli-telemetry 不落反馈正文')
+        secret_like_summary = '反馈正文独有标记_BODY_ONLY_IN_RUNTIME_9981'
+        self.invoke(
+            'feedback', 'add',
+            '--category', 'workflow',
+            '--severity', 'high',
+            '--summary', secret_like_summary,
+        )
+        cli_dir = cli_telemetry.app_telemetry_dir('fern-flow', env=self.env)
+        cli_file = sorted(cli_dir.glob('events-*.jsonl'))[0]
+        raw_before = cli_file.read_text(encoding='utf-8')
+        events_before = [json.loads(line) for line in raw_before.splitlines() if line.strip()]
+        fb_ev = [e for e in events_before if e['cmd'] == 'feedback add']
+        self.assertEqual(len(fb_ev), 1)
+        self.assertEqual(fb_ev[0]['extra'], {'category': 'workflow', 'severity': 'high'})
+        self.assertNotIn(secret_like_summary, raw_before)
+
+        # feedback list 不应向 cli-telemetry 追加记录
+        self.invoke('feedback', 'list')
+        raw_after = cli_file.read_text(encoding='utf-8')
+        self.assertEqual(len(raw_after.splitlines()), len(raw_before.splitlines()))

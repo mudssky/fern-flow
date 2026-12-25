@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 from catalog import Catalog
-from config import Config
+from config import Config, feedback_hint
 from repos import glob_match, matched_scopes_for_repos
 from spec_ops import (
     _safe_walk,
@@ -324,4 +324,8 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
         hooks = evaluate_hooks(cfg, phase, changed)
         if hooks:
             payload['stage_hooks'] = hooks
+    if phase == 'finish' and level != 'brief':
+        hint = feedback_hint(cfg)
+        if hint:
+            payload['feedback_hint'] = hint
     return payload
