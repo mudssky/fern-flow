@@ -4,6 +4,38 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
+### 新增
+
+- **Finish 阶段 Agent 使用反馈入口与分层配置（`task feedback`）**：
+  - 新增 `feedback.mode` 分层配置（支持 `off` 默认 / `on-friction` / `always`，按默认 → 用户级 `~/.config/fernflow/config.json` → 项目共享 → 项目本机 → `FERNFLOW_FEEDBACK` 合并），仅在非 `off` 时于 `task update --status completed --verified` 与 `task context --phase finish`（非 `brief`）返回轻量 `feedback_hint`。
+  - 新增 `task feedback add / list` 子命令，支持脱敏与 300 字符长度护栏，单一真源写入项目 `.runtime/events-YYYY-MM.jsonl`（兼容 Askify 观测台零改造直采），`task stats` 同步汇总 `feedback_count`，`task feedback list` 自排除不写遥测。
+- **嵌套多仓与归档列表参数增强**：
+  - 支持 `FERNFLOW_PROJECT` 环境变量（优先级低于 `--project`、高于自动发现），在保留多项目 fail-closed 安全边界的同时于报错中给出可直接复制的 `--project` 指引。
+  - `task list` 新增 `--limit`、`--all` 与 `--month YYYY-MM`；`task list --archived` 超过 50 条时默认按最新归档倒序返回前 50 条并在 `stderr` 给出总数与展开提示。
+
+### 变更
+
+- **治理大输出 Token 膨胀与优化上下文截断预算**：
+  - `roadmap` 写操作（`update` / `add-milestone` / `add-task` / `move-task` / `remove-task`）默认返回精简视图（`detailed=False`，`tasks` 返回目录名列表），完整任务详情统一通过 `task roadmap show` 查看。
+  - `task context` 在 `standard` 模式下保持 10000 总预算与 3000 字免筛选阈值，将已选章节单篇/单节上限放宽至 4500 / 3000 字符；`full` 模式下关联任务不再受 900 字小预算截断，遥测区分主文档截断（`truncated`）与关联任务截断（`related_truncated`）。
+- **收尾状态机报错指引增强**：
+  - `task update --status completed` 明确区分“尚未进入 `in_progress`”与“漏传 `--verified`”，`check_complete` 汇总多处未勾清单项与 TBD 行号，减少连续重试摩擦。
+
+### 修复
+
+- **修复双轨遥测 5 处埋点与错误分类缺陷**：
+  - 跨工具 `cli-telemetry` 补齐 `app_version`、复用 `_classify_error()` 记录细分 `error_kind`、失败路径保留 `workspace_hash`，并将下游管道关闭导致的 `BrokenPipeError` 静默退出为 `0` 不记失败。
+  - 项目级 `telemetry.py` 补齐 `roadmap` 子命令拆分统计，并收紧 `invalid_repo` 匹配规则，避免仓库路径含 `repo`（如 `agent-repos`）误伤清单/状态错误。
+- **修复 `spec match` 内部目录污染与无 Spec 统计失真**：
+  - `task spec match --git-diff` 默认过滤 FernFlow / Trellis 自身任务、路线图、运行期与备份目录（保留显式 `--file` 输入），并修复 `./` 前缀剥离误伤点目录的问题。
+  - `match_specs()` 返回补充 `active_spec_count`，`task stats` 拆出 `no_spec_count` 并在计算 `zero_hit_rate` 时剔除无活跃 Spec 的项目调用。
+
+### 升级提示
+
+- 0.x 系列不会自动跨次版本换版。从 0.6.x 及更早版本升级请手动运行 `npx fern-flow@latest install` 或 `npx fern-flow@latest update`。
+
 ## [0.6.0] - 2026-12-23
 
 ### 新增
@@ -151,7 +183,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.6.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.7.0...main
+[0.7.0]: https://www.npmjs.com/package/fern-flow/v/0.7.0
 [0.6.0]: https://www.npmjs.com/package/fern-flow/v/0.6.0
 [0.5.2]: https://www.npmjs.com/package/fern-flow/v/0.5.2
 [0.5.1]: https://www.npmjs.com/package/fern-flow/v/0.5.1
