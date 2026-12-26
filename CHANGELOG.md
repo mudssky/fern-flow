@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-26
+
+### 新增
+
+- **Agent 反馈处理状态契约与 `task feedback resolve`**：
+  - 新增 `task feedback resolve <event_id或唯一前缀> [--status resolved|wontfix|open] [--note "..."]`，以只追加 `feedback resolve` 事件的方式记录处理状态与备注，支持前缀匹配消歧、敏感凭据拦截及关闭遥测安全降级，可随时切回 `open` 重开。
+  - 升级 `task feedback list`：跨全量月份日志折叠每条反馈的最新状态，输出补齐 `event_id`、`status`、`resolved_at`、`resolution_note` 与 `open_count` / `resolved_count` / `wontfix_count`，新增 `--status open|resolved|wontfix|all` 筛选，并按**未处理（`open`）优先 + 同组时间倒序**排列。
+  - `task stats` 的 `workflow_friction` 同步增加 `feedback_open_count`，终端文本与 Markdown 报表一并提示待处理反馈数。
+
+### 修复
+
+- **修复旧 Trellis 任务 `planning` 态取消/替代归档误拦（`trellis_guard.py`）**：
+  - 对处于 `planning` 态且以 `--resolution cancelled` / `--resolution superseded` 执行非交付归档的旧 Trellis 任务，放宽 `branch == base_branch` / `branch == null` 检查，同时严格保留 `in_progress` / `completed` 任务的分支校验与全场景会话占用保护。
+
 ## [0.7.0] - 2026-12-25
 
 ### 新增
@@ -183,7 +197,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.7.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.7.1...main
+[0.7.1]: https://www.npmjs.com/package/fern-flow/v/0.7.1
 [0.7.0]: https://www.npmjs.com/package/fern-flow/v/0.7.0
 [0.6.0]: https://www.npmjs.com/package/fern-flow/v/0.6.0
 [0.5.2]: https://www.npmjs.com/package/fern-flow/v/0.5.2
