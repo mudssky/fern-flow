@@ -372,3 +372,102 @@ class TelemetryTests(Project):
         self.assertEqual(skipped_disabled['status'], 'skipped')
         self.assertEqual(skipped_disabled['reason'], 'telemetry_disabled')
         self.assertEqual(len(self.invoke('feedback', 'list')['items']), 2)
+
+    def test_feedback_resolve_status_folding_priority_and_validation(self):
+        created = self.invoke('create', '反馈状态测试', '--slug', 'fb-status', '-d', '验证 feedback resolve 闭环')
+        self.invoke(
+            'feedback', 'add',
+            '--category', 'cli',
+            '--severity', 'high',
+            '--task', created['dir'],
+            '--summary', '第一条待处理反馈',
+        )
+        self.invoke(
+            'feedback', 'add',
+            '--category', 'doc',
+            '--severity', 'low',
+            '--summary', '第二条稍后提交的反馈',
+        )
+        self.invoke(
+            'feedback', 'add',
+            '--category', 'idea',
+            '--severity', 'low',
+            '--summary', '第三条可忽略的建议',
+        )
+
+        initial = self.invoke('feedback', 'list')
+        self.assertEqual(initial['total_matched'], 3)
+        self.assertEqual(initial['open_count'], 3)
+        self.assertEqual(initial['resolved_count'], 0)
+        self.assertEqual(initial['wontfix_count'], 0)
+        # 最新在前，均带 32 位 event_id 与默认 open 状态
+        id_third = initial['items'][0]['event_id']
+        id_second = initial['items'][1]['event_id']
+        id_first = initial['items'][2]['event_id']
+        self.assertTrue(all(it['status'] == 'open' and it['event_id'] for it in initial['items']))
+
+        # 1. 用前 8 位前缀把最新的第二条标记为 resolved，第三条标记为 wontfix
+        r2 = self.invoke('feedback', 'resolve', id_second[:8], '--note', '已在 v0.7.1 修复')
+        self.assertEqual(r2['status'], 'recorded')
+        self.assertEqual(r2['target_event_id'], id_second)
+        self.assertEqual(r2['feedback_status'], 'resolved')
+        self.assertEqual(r2['previous_status'], 'open')
+        self.assertEqual(r2['note'], '已在 v0.7.1 修复')
+
+        r3 = self.invoke('feedback', 'resolve', id_third, '--status', 'wontfix', '--note', '当前版本暂不纳入')
+        self.assertEqual(r3['feedback_status'], 'wontfix')
+
+        # 2. 列表默认未处理优先：第一条（虽然最早）应排到最前，已处理/已忽略沉底
+        after = self.invoke('feedback', 'list')
+        self.assertEqual(after['open_count'], 1)
+        self.assertEqual(after['resolved_count'], 1)
+        self.assertEqual(after['wontfix_count'], 1)
+        self.assertEqual(after['items'][0]['event_id'], id_first)
+        self.assertEqual(after['items'][0]['status'], 'open')
+        self.assertEqual(after['items'][1]['event_id'], id_third)
+        self.assertEqual(after['items'][1]['status'], 'wontfix')
+        self.assertEqual(after['items'][1]['resolution_note'], '当前版本暂不纳入')
+        self.assertEqual(after['items'][2]['event_id'], id_second)
+        self.assertEqual(after['items'][2]['status'], 'resolved')
+        self.assertEqual(after['items'][2]['resolution_note'], '已在 v0.7.1 修复')
+        self.assertTrue(after['items'][2]['resolved_at'])
+
+        # 3. --status 筛选与 text/md 展示（含短 ID、状态与备注）
+        only_open = self.invoke('feedback', 'list', '--status', 'open')
+        self.assertEqual(only_open['total_matched'], 1)
+        self.assertEqual(only_open['items'][0]['event_id'], id_first)
+        only_resolved = self.invoke('feedback', 'list', '--status', 'resolved')
+        self.assertEqual(only_resolved['total_matched'], 1)
+        self.assertEqual(only_resolved['items'][0]['event_id'], id_second)
+
+        text_out = self._invoke_raw('feedback', 'list', '--format', 'text')
+        self.assertIn('待处理 1 条', text_out)
+        self.assertIn(f'[resolved] #{id_second[:8]}', text_out)
+        self.assertIn('处理：已在 v0.7.1 修复', text_out)
+        md_out = self._invoke_raw('feedback', 'list', '--format', 'md')
+        self.assertIn(f'`{id_second[:8]}`', md_out)
+        self.assertIn('`resolved`', md_out)
+
+        # 4. task stats 同步展示 feedback_open_count
+        stats = self.invoke('stats')
+        self.assertEqual(stats['workflow_friction']['feedback_count'], 3)
+        self.assertEqual(stats['workflow_friction']['feedback_open_count'], 1)
+        self.assertIn('待处理 1 条', self._invoke_raw('stats', '--format', 'text'))
+
+        # 5. 支持切回 open（重开），清空 resolved_at 和 resolution_note
+        reopened = self.invoke('feedback', 'resolve', id_second[:8], '--status', 'open')
+        self.assertEqual(reopened['previous_status'], 'resolved')
+        self.assertEqual(reopened['feedback_status'], 'open')
+        after_reopen = self.invoke('feedback', 'list', '--status', 'open')
+        self.assertEqual(after_reopen['total_matched'], 2)
+        self.assertEqual(after_reopen['items'][0]['event_id'], id_second)
+        self.assertIsNone(after_reopen['items'][0]['resolved_at'])
+        self.assertIsNone(after_reopen['items'][0]['resolution_note'])
+
+        # 6. 未知 ID、敏感备注拒绝写入；关闭遥测安全降级 skipped
+        self.invoke('feedback', 'resolve', 'deadbeef0000', ok=False)
+        self.invoke('feedback', 'resolve', id_first[:8], '--note', '含密钥 sk-live-12345678', ok=False)
+        self._write('.fernflow/config.json', json.dumps({'version': 1, 'telemetry': {'enabled': False}}))
+        skipped = self.invoke('feedback', 'resolve', id_first[:8], '--note', '关闭时跳过')
+        self.assertEqual(skipped['status'], 'skipped')
+        self.assertEqual(skipped['reason'], 'telemetry_disabled')

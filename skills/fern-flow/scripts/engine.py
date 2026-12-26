@@ -307,7 +307,13 @@ def mutate(cfg: Config, args) -> dict:
                     guard(cfg, name, 'start')
                 _update(cfg, db, args, name)
             else:
-                guard(cfg, name, args.action, db.records[name])
+                guard(
+                    cfg,
+                    name,
+                    args.action,
+                    db.records[name],
+                    resolution=getattr(args, 'resolution', None),
+                )
                 _move(db, args, name)
         res = dict(db.summary(name), path=str(db.paths[name]))
         if args.action == 'update' and args.status == 'completed':

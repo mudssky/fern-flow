@@ -256,13 +256,20 @@ def parser() -> argparse.ArgumentParser:
     fb_add.add_argument('--cmd', help='相关子命令（如 update / context / roadmap）')
     fb_add.add_argument('--suggestion', help='可选改进建议（≤300 字符，不含敏感信息）')
     fb_add.add_argument('--task', help='可选关联任务 ID')
-    fb_list = fb_cmds.add_parser('list', allow_abbrev=False, help='查看当前项目运行期日志中的 Agent 反馈')
+    fb_list = fb_cmds.add_parser('list', allow_abbrev=False, help='查看当前项目运行期日志中的 Agent 反馈（未处理优先）')
     fb_list.add_argument('--days', type=int, default=None, help='时间窗口天数（默认 90，0 表示全部历史）')
+    fb_list.add_argument('--status', choices=['open', 'resolved', 'wontfix', 'all'], default='all',
+                         help='按处理状态筛选：open / resolved / wontfix / all，默认 all')
     fb_list.add_argument('--category', choices=['cli', 'doc', 'workflow', 'bug', 'idea'], help='按分类筛选')
     fb_list.add_argument('--severity', choices=['low', 'medium', 'high'], help='按严重度筛选')
     fb_list.add_argument('--host', help='按运行宿主筛选（如 claude/codex/omp/cli）')
     fb_list.add_argument('--limit', type=int, default=50, help='最多返回条数，默认 50')
     fb_list.add_argument('--format', choices=['json', 'text', 'md'], default='json', help='输出格式，默认 json')
+    fb_resolve = fb_cmds.add_parser('resolve', allow_abbrev=False, help='标记一条 Agent 反馈的处理状态（只追加状态事件）')
+    fb_resolve.add_argument('target', help='反馈 event_id 或唯一前缀（如前 8 位）')
+    fb_resolve.add_argument('--status', choices=['resolved', 'wontfix', 'open'], default='resolved',
+                            help='目标处理状态：resolved（默认）/ wontfix / open（重开）')
+    fb_resolve.add_argument('--note', help='可选处理说明或版本备注（≤300 字符，不含敏感信息）')
     return cli
 
 
@@ -602,6 +609,9 @@ def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> Non
                 sess.record_extra('category', str(result['category']))
             if result.get('severity'):
                 sess.record_extra('severity', str(result['severity']))
+    elif getattr(parsed, 'action', None) == 'feedback' and getattr(parsed, 'feedback_action', None) == 'resolve':
+        if isinstance(result, dict) and result.get('feedback_status'):
+            sess.record_extra('feedback_status', str(result['feedback_status']))
     sess.workspace_path = _workspace_hint(parsed)
 
 

@@ -93,17 +93,53 @@ class TestGuards(Project):
         self.reject_archive(name)
 
     def test_uncertain_branch_requires_native_archive(self):
-        name = self.create('branch')
+        # 已开工（in_progress）或正常交付完成（completed）的任务仍须校验 branch 与 base_branch
+        name = self.create('branch-in-progress')
+        self.invoke('update', name, '--status', 'in_progress')
         path = self.tasks / name / 'task.json'
         record = json.loads(path.read_text(encoding='utf-8'))
         for branch in (None, ' ', 'main'):
-            with self.subTest(branch=branch):
+            with self.subTest(phase='in_progress', branch=branch):
                 record.update(branch=branch, base_branch='main')
                 path.write_text(json.dumps(record), encoding='utf-8')
                 self.reject_archive(name)
         record.update(branch='feature/branch')
         path.write_text(json.dumps(record), encoding='utf-8')
         self.invoke('archive', name, '--resolution', 'cancelled', '--reason', '取消')
+
+        done = self.create('branch-completed')
+        self.invoke('update', done, '--status', 'in_progress')
+        self.invoke('update', done, '--status', 'completed', '--verified')
+        done_path = self.tasks / done / 'task.json'
+        done_rec = json.loads(done_path.read_text(encoding='utf-8'))
+        done_rec.update(branch=None, base_branch='main')
+        done_path.write_text(json.dumps(done_rec), encoding='utf-8')
+        self.invoke('archive', done, ok=False)
+        self.assertTrue((self.tasks / done).exists())
+
+    def test_planning_non_delivery_archive_relaxes_branch_but_keeps_session_guard(self):
+        # 未开工（planning）的旧 Trellis 任务仅遗留 base_branch=main 与 branch=null/main 时，
+        # cancelled / superseded 非交付归档放宽分支检查，但会话占用保护仍然生效。
+        busy = self.create('plan-busy')
+        busy_path = self.tasks / busy / 'task.json'
+        busy_rec = json.loads(busy_path.read_text(encoding='utf-8'))
+        busy_rec.update(branch=None, base_branch='main')
+        busy_path.write_text(json.dumps(busy_rec), encoding='utf-8')
+        (self.base / '.current-task').write_text(f'.trellis/tasks/{busy}\n', encoding='utf-8')
+        self.reject_archive(busy)
+        (self.base / '.current-task').unlink()
+
+        for resolution, branch in (('superseded', None), ('cancelled', 'main'), ('cancelled', ' ')):
+            with self.subTest(resolution=resolution, branch=branch):
+                legacy_name = self.create(f'plan-{resolution}-{branch or "none"}'.replace(' ', 'blank'))
+                legacy_path = self.tasks / legacy_name / 'task.json'
+                legacy_rec = json.loads(legacy_path.read_text(encoding='utf-8'))
+                legacy_rec.update(branch=branch, base_branch='main')
+                legacy_path.write_text(json.dumps(legacy_rec), encoding='utf-8')
+                res = self.invoke('archive', legacy_name, '--resolution', resolution, '--reason', '已由新任务替代')
+                self.assertTrue(res['archived'])
+                self.assertEqual(res['resolution'], resolution)
+                self.assertFalse((self.tasks / legacy_name).exists())
 
     def test_restore_cannot_invalidate_in_progress_dependency(self):
         first = self.create('first')

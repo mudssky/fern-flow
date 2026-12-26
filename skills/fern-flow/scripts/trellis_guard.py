@@ -46,7 +46,14 @@ def _check_pointer(path: Path, tasks: Path, name: str, *, legacy: bool = False) 
         raise ValueError(f'任务仍被会话占用，拒绝归档：{path.name}')
 
 
-def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> None:
+def guard(
+    cfg: Config,
+    name: str,
+    action: str,
+    record: dict | None = None,
+    *,
+    resolution: str | None = None,
+) -> None:
     """校验共享库版本、开工清单或归档条件；无法判定时拒绝对应写入。"""
     base = cfg.project / '.trellis'
     if cfg.tasks != base / 'tasks':
@@ -72,10 +79,17 @@ def guard(cfg: Config, name: str, action: str, record: dict | None = None) -> No
         return
     if record is None:
         raise ValueError('缺少 Trellis 归档元数据')
-    branch = (record.get('branch') or '').strip()
-    base_branch = (record.get('base_branch') or '').strip()
-    if base_branch and (not branch or branch == base_branch):
-        raise ValueError('无法核实 branch 与 base_branch 的归档条件，拒绝移动任务')
+    # 旧 Trellis 任务在 planning 态通常尚未建特性分支，仅遗留 base_branch=main 与 branch=null；
+    # 对这类未开工任务的 cancelled/superseded 非交付归档放宽分支校验，但仍保留会话占用保护。
+    skip_branch_check = (
+        record.get('status') == 'planning'
+        and resolution in ('cancelled', 'superseded')
+    )
+    if not skip_branch_check:
+        branch = (record.get('branch') or '').strip()
+        base_branch = (record.get('base_branch') or '').strip()
+        if base_branch and (not branch or branch == base_branch):
+            raise ValueError('无法核实 branch 与 base_branch 的归档条件，拒绝移动任务')
     _check_pointer(base / '.current-task', cfg.tasks, name, legacy=True)
     runtime = base / '.runtime'
     sessions = runtime / 'sessions'
