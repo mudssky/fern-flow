@@ -112,10 +112,27 @@ class TestGuards(Project):
         self.invoke('update', done, '--status', 'completed', '--verified')
         done_path = self.tasks / done / 'task.json'
         done_rec = json.loads(done_path.read_text(encoding='utf-8'))
-        done_rec.update(branch=None, base_branch='main')
+        # 存在独立 worktree 或 branch 与 base_branch 相同，仍必须拦截
+        for patch in (
+            {'branch': None, 'base_branch': 'main', 'worktree_path': '/tmp/wt'},
+            {'branch': 'main', 'base_branch': 'main', 'worktree_path': None},
+        ):
+            with self.subTest(phase='completed', **patch):
+                done_rec.update(patch)
+                done_path.write_text(json.dumps(done_rec), encoding='utf-8')
+                self.invoke('archive', done, ok=False)
+                self.assertTrue((self.tasks / done).exists())
+
+        # 从未建过独立 branch/worktree 的旧 Trellis 已验收任务：会话占用时仍拦截，无占用时允许归档
+        done_rec.update(branch=None, base_branch='main', worktree_path=None)
         done_path.write_text(json.dumps(done_rec), encoding='utf-8')
+        (self.base / '.current-task').write_text(f'.trellis/tasks/{done}\n', encoding='utf-8')
         self.invoke('archive', done, ok=False)
-        self.assertTrue((self.tasks / done).exists())
+        (self.base / '.current-task').unlink()
+
+        res = self.invoke('archive', done)
+        self.assertTrue(res['archived'])
+        self.assertFalse((self.tasks / done).exists())
 
     def test_planning_non_delivery_archive_relaxes_branch_but_keeps_session_guard(self):
         # 未开工（planning）的旧 Trellis 任务仅遗留 base_branch=main 与 branch=null/main 时，

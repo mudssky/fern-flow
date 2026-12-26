@@ -95,13 +95,16 @@ def guard(
         return
     if record is None:
         raise ValueError('缺少 Trellis 归档元数据')
-    # 两类旧 Trellis 历史记录常遗留 base_branch=main 与 branch=null：
+    # 三类旧 Trellis 历史记录常遗留建项默认 base_branch=main 与 branch=null：
     # 1. planning 态未开工任务的 cancelled/superseded 非交付归档；
-    # 2. 仅协调子任务、无独立分支/worktree 的父任务（子任务交付/归档前置仍由 _move 强制校验）。
-    # 两类均保留会话占用保护。
+    # 2. 已验收完成（completed）且从未在 Trellis 建立独立分支或 worktree 的任务（直接经 FernFlow 交付）；
+    # 3. 仅协调子任务、无独立分支/worktree 的父任务（子任务交付/归档前置仍由 _move 强制校验）。
+    # 若存在 worktree_path、branch==base_branch 或会话占用，仍严格拦截。
     branch = (record.get('branch') or '').strip()
+    worktree = (record.get('worktree_path') or '').strip()
     skip_branch_check = (
         (record.get('status') == 'planning' and resolution in ('cancelled', 'superseded'))
+        or (record.get('status') == 'completed' and not branch and not worktree)
         or (_is_coordination_parent(record) and not branch)
     )
     if not skip_branch_check:
