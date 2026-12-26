@@ -46,6 +46,16 @@ def _check_pointer(path: Path, tasks: Path, name: str, *, legacy: bool = False) 
         raise ValueError(f'任务仍被会话占用，拒绝归档：{path.name}')
 
 
+def _is_coordination_parent(record: dict | None) -> bool:
+    """判断是否为仅协调子任务、无独立 worktree 的父任务。"""
+    if not isinstance(record, dict):
+        return False
+    children = record.get('children')
+    if not isinstance(children, list) or not children:
+        return False
+    return not (record.get('worktree_path') or '').strip()
+
+
 def guard(
     cfg: Config,
     name: str,
@@ -67,10 +77,16 @@ def guard(
                 f'未验证的 Trellis 模板版本：{actual or "<空>"}（已验证：{supported}），拒绝写入共享库'
             )
     if action == 'start':
+        coordination_parent = _is_coordination_parent(record)
         for kind in ('implement', 'check'):
             manifest = cfg.tasks / name / f'{kind}.jsonl'
             if _present(manifest):
-                rows = [load_strict_json(s) for s in manifest.read_text(encoding='utf-8').splitlines() if s.strip()]
+                lines = [s for s in manifest.read_text(encoding='utf-8').splitlines() if s.strip()]
+                # 旧 Trellis 纯协调型父任务常残留 0 字节/空白占位清单，实际交付由子任务承担；
+                # 仅放行空占位清单，若清单已有内容仍须严格校验每行 file/reason 合法性。
+                if not lines and coordination_parent:
+                    continue
+                rows = [load_strict_json(s) for s in lines]
                 if not rows or not all(isinstance(row, dict) and all(
                         isinstance(row.get(key), str) and row[key].strip() for key in ('file', 'reason')
                 ) for row in rows):
@@ -79,14 +95,16 @@ def guard(
         return
     if record is None:
         raise ValueError('缺少 Trellis 归档元数据')
-    # 旧 Trellis 任务在 planning 态通常尚未建特性分支，仅遗留 base_branch=main 与 branch=null；
-    # 对这类未开工任务的 cancelled/superseded 非交付归档放宽分支校验，但仍保留会话占用保护。
+    # 两类旧 Trellis 历史记录常遗留 base_branch=main 与 branch=null：
+    # 1. planning 态未开工任务的 cancelled/superseded 非交付归档；
+    # 2. 仅协调子任务、无独立分支/worktree 的父任务（子任务交付/归档前置仍由 _move 强制校验）。
+    # 两类均保留会话占用保护。
+    branch = (record.get('branch') or '').strip()
     skip_branch_check = (
-        record.get('status') == 'planning'
-        and resolution in ('cancelled', 'superseded')
+        (record.get('status') == 'planning' and resolution in ('cancelled', 'superseded'))
+        or (_is_coordination_parent(record) and not branch)
     )
     if not skip_branch_check:
-        branch = (record.get('branch') or '').strip()
         base_branch = (record.get('base_branch') or '').strip()
         if base_branch and (not branch or branch == base_branch):
             raise ValueError('无法核实 branch 与 base_branch 的归档条件，拒绝移动任务')

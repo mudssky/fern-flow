@@ -141,6 +141,45 @@ class TestGuards(Project):
                 self.assertEqual(res['resolution'], resolution)
                 self.assertFalse((self.tasks / legacy_name).exists())
 
+    def test_coordination_parent_relaxes_empty_manifest_and_null_branch_but_keeps_protections(self):
+        # 叶子任务的空清单仍必须拦截
+        leaf = self.create('leaf-empty-manifest')
+        (self.tasks / leaf / 'implement.jsonl').write_text('', encoding='utf-8')
+        self.invoke('update', leaf, '--status', 'in_progress', ok=False)
+
+        # 纯协调型父任务（有子任务、无独立 worktree）允许 0 字节占位清单与 branch=null 归档，
+        # 但清单有畸形内容、存在会话占用、或存在独立 worktree 时仍必须拦截。
+        parent = self.create('coord-parent')
+        child = self.create('coord-child', '--parent', parent)
+        self.invoke('update', child, '--status', 'in_progress')
+        self.invoke('update', child, '--status', 'completed', '--verified')
+        self.invoke('archive', child)
+
+        parent_dir = self.tasks / parent
+        (parent_dir / 'implement.jsonl').write_text('{"file": " ", "reason": "bad"}\n', encoding='utf-8')
+        self.invoke('update', parent, '--status', 'in_progress', ok=False)
+
+        (parent_dir / 'implement.jsonl').write_text('', encoding='utf-8')
+        (parent_dir / 'check.jsonl').write_text('\n', encoding='utf-8')
+        self.invoke('update', parent, '--status', 'in_progress')
+        self.invoke('update', parent, '--status', 'completed', '--verified')
+
+        parent_path = parent_dir / 'task.json'
+        parent_rec = json.loads(parent_path.read_text(encoding='utf-8'))
+        parent_rec.update(branch=None, base_branch='main', worktree_path='/tmp/wt')
+        parent_path.write_text(json.dumps(parent_rec), encoding='utf-8')
+        self.invoke('archive', parent, ok=False)
+
+        parent_rec.update(worktree_path=None)
+        parent_path.write_text(json.dumps(parent_rec), encoding='utf-8')
+        (self.base / '.current-task').write_text(f'.trellis/tasks/{parent}\n', encoding='utf-8')
+        self.invoke('archive', parent, ok=False)
+        (self.base / '.current-task').unlink()
+
+        res = self.invoke('archive', parent)
+        self.assertTrue(res['archived'])
+        self.assertFalse(parent_dir.exists())
+
     def test_restore_cannot_invalidate_in_progress_dependency(self):
         first = self.create('first')
         self.invoke('update', first, '--status', 'in_progress')

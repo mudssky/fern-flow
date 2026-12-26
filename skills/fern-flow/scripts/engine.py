@@ -304,7 +304,7 @@ def mutate(cfg: Config, args) -> dict:
                 _save_links(db, args, name, create=False)
             elif args.action == 'update':
                 if args.status == 'in_progress':
-                    guard(cfg, name, 'start')
+                    guard(cfg, name, 'start', db.records[name])
                 _update(cfg, db, args, name)
             else:
                 guard(
