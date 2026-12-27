@@ -99,10 +99,14 @@ def _scope(cfg: Config, args) -> tuple[list[str], list[dict]]:
     name = db.select(args.task[0])
     record = db.records[name]
     if record['status'] == 'planning':
-        raise ValueError(f'任务尚未进入实施态，请先开工：{name}')
+        raise ValueError(
+            f'任务尚未进入实施态，请先开工：{name}（若仅需提交未归档的立项/方案文档，请直接按项目原生 Git 流程提交）'
+        )
     paths = [_file(cfg.project, Path(value)) for value in args.file]
     if any((cfg.project / path).is_relative_to(cfg.tasks) for path in paths):
-        raise ValueError('工作提交不能夹带任务目录')
+        raise ValueError(
+            '工作提交不能夹带任务目录；若确需单独提交未归档的立项或进度文档，请直接按项目原生 Git 流程提交（勿与业务代码混提）'
+        )
     return paths, [record]
 
 
