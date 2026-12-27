@@ -1,0 +1,35 @@
+{
+  "id": "status-commit-deferred-attribution",
+  "name": "status-commit-deferred-attribution",
+  "title": "扩展任务状态、解耦提交门禁、deferred 归档与可配置模型署名",
+  "description": "扩展 review/blocked 活跃状态兼容 Trellis 与 Askify；解耦 task commit 与结项状态并放行唯一短 slug 归档提交；新增 deferred 归档结局；实现可配置的 commit 模型署名与 Claude Code/Codex/Pi/OMP 自动探针及宿主接入文档。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "fernflow",
+  "assignee": "fernflow",
+  "createdAt": "2026-12-27",
+  "completedAt": "2026-12-27",
+  "branch": null,
+  "base_branch": null,
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "fernflow": {
+      "contributors": [
+        {
+          "model": "gemini-4-neon",
+          "host": "claude"
+        }
+      ]
+    }
+  }
+}
