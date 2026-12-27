@@ -4,6 +4,31 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+### 新增
+
+- **五态任务状态机（兼容 Trellis 与 Askify）**：
+  - 扩展合法任务状态为 `planning` / `in_progress` / `review` / `blocked` / `completed`，`task update` 支持 `--reason` 记录 `review` / `blocked` 状态的 `meta.fernflow.hold_reason`（切回 `in_progress` 或 `completed` 时自动清理），保留 `planning`/`blocked` 不可直接结项等流转护栏；同步更新 `spec/task-v1.schema.json`。
+- **长期搁置归档结局（`--resolution deferred`）**：
+  - `task archive` 与 `task commit archive` 新增 `--resolution deferred --reason "<原因/重启条件>"`，将长期预计不启动的任务移出活跃区保持整洁，不计作已交付依赖，日后可随时通过 `task restore` 恢复回 `planning` 并保留 `previous_resolution`。
+- **可配置多模型署名与多宿主零配置探针（`attribution`）**：
+  - 新增 `attribution` 分层配置（默认 `mode: "off"`，支持 `off` / `trailer` / `co-author`、`trailerKey`、`includeHost`、`emailDomain` 与 `FERNFLOW_ATTRIBUTION` 覆盖）。
+  - `task create` / `update` / `archive` 支持通过 `--model`（可重复）或自动探针将多模型贡献者合并去重写入 `task.json` 的 `meta.fernflow.contributors`（支持 `--clear-contributors`）；`task commit` 自动合并任务贡献者与当前宿主模型追加多条标准 Git trailer（支持 `--model` 覆盖与 `--no-attribution` 单次跳过）。
+  - 新增纯标准库只读探针 `attribution.py` 与接入文档 `references/attribution.md`，内置支持 **Claude Code**、**Codex**、**Pi**、**OMP** 与 `AGENT_CLI_MODEL`，并同步接入 `cli_telemetry.py`。
+
+### 变更
+
+- **解耦工作提交与任务结项，并统一短 slug 归档提交**：
+  - `task commit collaborative|autonomous` 不再强绑 `completed --verified` 与清单全勾完，允许 `in_progress` / `review` / `blocked` / `completed` 状态按显式 `--file` 清单分阶段安全提交（仅拦截未开工的 `planning` 态），并在报错与 `references/commits.md` 中明确未归档立项/进度文档可按项目原生 Git 流程单独提交。
+  - `task commit archive` 移除多余的完整目录名硬拦截，唯一短 slug 与 `task archive` 保持一致（重名时仍要求完整目录名）。
+
+### 修复
+
+- **修复旧 Trellis 纯协调父任务与无分支已验收任务的守卫误拦（`trellis_guard.py`）**：
+  - 对无独立 `worktree_path` 的纯协调型父任务放行空占位 `implement.jsonl` / `check.jsonl` 开工检查与无分支归档；
+  - 对从未建立独立分支或 worktree、直接经 FernFlow 交付的已验收旧 Trellis 任务放行归档分支检查，同时保留 `worktree_path`、`branch == base_branch` 与会话占用保护。
+
 ## [0.7.1] - 2026-12-26
 
 ### 新增
@@ -197,7 +222,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.7.1...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.8.0...main
+[0.8.0]: https://www.npmjs.com/package/fern-flow/v/0.8.0
 [0.7.1]: https://www.npmjs.com/package/fern-flow/v/0.7.1
 [0.7.0]: https://www.npmjs.com/package/fern-flow/v/0.7.0
 [0.6.0]: https://www.npmjs.com/package/fern-flow/v/0.6.0
