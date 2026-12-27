@@ -6,10 +6,19 @@ import subprocess
 from pathlib import Path
 
 from archive import check_complete
+from attribution import (
+    DEFAULT_EMAIL_DOMAIN,
+    DEFAULT_TRAILER_KEY,
+    append_trailers,
+    detect_host_and_model,
+    format_attribution_trailers,
+    merge_contributors,
+    parse_model_input,
+)
 from catalog import Catalog
 from config import Config
-from relations import delivered, ready
-from storage import format_close_trailer, is_link
+from relations import delivered
+from storage import VALID_NON_DELIVERY_RESOLUTIONS, format_close_trailer, is_link
 from trellis_guard import guard
 
 
@@ -50,25 +59,25 @@ def _file(root: Path, path: Path) -> str:
 
 
 def _closed_without_delivery(record: dict) -> bool:
-    """判断归档任务是否为合法的取消或替代结局。"""
+    """判断归档任务是否为合法的取消、替代或暂缓结局。"""
     meta = record.get('meta', {}).get('fernflow', {})
     reason = meta.get('reason')
     return (record.get('status') == 'completed'
-            and meta.get('resolution') in ('cancelled', 'superseded')
+            and meta.get('resolution') in VALID_NON_DELIVERY_RESOLUTIONS
             and isinstance(reason, str) and bool(reason.strip()))
 
 
-def _scope(cfg: Config, args) -> list[str]:
+def _scope(cfg: Config, args) -> tuple[list[str], list[dict]]:
     guard(cfg, '', 'check')
     db = Catalog(cfg.tasks)
     if args.kind == 'archive':
         if args.file:
             raise ValueError('归档提交仅允许按任务选择，不能附加文件')
         paths = []
+        records: list[dict] = []
         for query in args.task:
+            # 唯一短 slug 直接由 Catalog.select 消歧放行，重名时由 select 明确要求完整目录名。
             name = db.select(query, history=True)
-            if name != query:
-                raise ValueError(f'请使用完整的归档目录名：{name}')
             record = db.records[name]
             old = cfg.tasks / name
             try:
@@ -80,21 +89,21 @@ def _scope(cfg: Config, args) -> list[str]:
             if delivered(record):
                 check_complete(db.paths[name])
             elif not _closed_without_delivery(record):
-                raise ValueError(f'不是合法的正常交付或取消/替代归档：{name}')
+                raise ValueError(f'不是合法的正常交付或取消/替代/暂缓归档：{name}')
             # 旧目录可能从未入库；仅按 Git 实际差异提交，不能盲加不存在的路径。
             paths.extend(p.relative_to(cfg.project).as_posix() for p in (old, db.paths[name]))
-        return paths
+            records.append(record)
+        return paths, records
     if len(args.task) != 1 or not args.file:
-        raise ValueError('每次工作提交需要一个已验收任务和明确的 --file 清单')
+        raise ValueError('每次工作提交需要一个已开工任务和明确的 --file 清单')
     name = db.select(args.task[0])
-    if not delivered(db.records[name]):
-        raise ValueError(f'任务尚未通过验收：{name}')
-    ready(db.records, name, finishing=True)
-    check_complete(db.paths[name])
+    record = db.records[name]
+    if record['status'] == 'planning':
+        raise ValueError(f'任务尚未进入实施态，请先开工：{name}')
     paths = [_file(cfg.project, Path(value)) for value in args.file]
     if any((cfg.project / path).is_relative_to(cfg.tasks) for path in paths):
         raise ValueError('工作提交不能夹带任务目录')
-    return paths
+    return paths, [record]
 
 
 def _changes(root: Path, scope: list[str], archive: bool) -> dict[str, str]:
@@ -124,11 +133,69 @@ def _changes(root: Path, scope: list[str], archive: bool) -> dict[str, str]:
     return changes
 
 
+def _resolve_commit_attribution(
+    cfg: Config,
+    args,
+    records: list[dict],
+    message: str,
+) -> tuple[str, dict[str, object] | None]:
+    """按配置与 --model 参数解析多模型署名并追加标准 Git trailer；关闭时返回 (message, None)。"""
+    attr_cfg = cfg.attribution
+    cfg_mode = str(attr_cfg.get('mode', 'off'))
+    explicit_models = list(getattr(args, 'model', None) or [])
+    if getattr(args, 'no_attribution', False):
+        if cfg_mode != 'off' or explicit_models:
+            return message, {'mode': cfg_mode, 'status': 'skipped', 'contributors': [], 'trailers': []}
+        return message, None
+    if cfg_mode == 'off' and not explicit_models:
+        return message, None
+
+    effective_mode = cfg_mode if cfg_mode != 'off' else 'trailer'
+    detected = detect_host_and_model(cwd=cfg.project)
+    if explicit_models:
+        contributors = merge_contributors(
+            [],
+            [parse_model_input(item, default_host=detected.get('host', '')) for item in explicit_models],
+        )
+    else:
+        recorded: list[dict[str, str]] = []
+        for rec in records:
+            raw_list = rec.get('meta', {}).get('fernflow', {}).get('contributors', [])
+            if isinstance(raw_list, list):
+                recorded.extend(raw_list)
+        live: list[dict[str, str]] = []
+        if detected.get('model'):
+            entry: dict[str, str] = {'model': detected['model']}
+            if detected.get('host'):
+                entry['host'] = detected['host']
+            live.append(entry)
+        contributors = merge_contributors(recorded, live)
+
+    if not contributors:
+        return message, {'mode': effective_mode, 'status': 'unavailable', 'contributors': [], 'trailers': []}
+
+    trailers = format_attribution_trailers(
+        contributors,
+        mode=effective_mode,
+        trailer_key=str(attr_cfg.get('trailerKey', DEFAULT_TRAILER_KEY)),
+        include_host=bool(attr_cfg.get('includeHost', True)),
+        email_domain=str(attr_cfg.get('emailDomain', DEFAULT_EMAIL_DOMAIN)),
+    )
+    final_message, added = append_trailers(message, trailers)
+    status = 'applied' if added else 'already_present'
+    return final_message, {
+        'mode': effective_mode,
+        'status': status,
+        'contributors': contributors,
+        'trailers': added,
+    }
+
+
 def commit(cfg: Config, args) -> dict:
     """按模式和单次覆盖预览或提交；不推送，不恢复索引，不隐式更改任务。"""
     enabled = cfg.commits[args.kind] if args.override is None else args.override
     source = cfg.sources[f'{args.kind}.commit'] if args.override is None else 'override'
-    result = {'kind': args.kind, 'source': source, 'paths': []}
+    result: dict[str, object] = {'kind': args.kind, 'source': source, 'paths': []}
     if args.kind != 'archive' and len(args.task) == 1:
         try:
             _db = Catalog(cfg.tasks)
@@ -149,15 +216,19 @@ def commit(cfg: Config, args) -> dict:
     root = cfg.project
     if Path(_git(root, 'rev-parse', '--show-toplevel').rstrip('\n')).resolve() != root:
         raise ValueError('项目不是 Git 仓库根，请核对 --project')
-    changes = _changes(root, _scope(cfg, args), args.kind == 'archive')
+    scope, records = _scope(cfg, args)
+    changes = _changes(root, scope, args.kind == 'archive')
     if not changes:
         return dict(result, status='unchanged')
     result['paths'] = sorted(changes)
+    final_message, attr_info = _resolve_commit_attribution(cfg, args, records, args.message)
+    if attr_info is not None:
+        result['attribution'] = attr_info
     if not args.apply:
         return dict(result, status='preview')
     # --only 排除他人的暂存。新文件只登记意向；钩子拒绝后保留意向，复核后可重试。
     new = [path for path, code in changes.items() if code == '??']
     if new:
         _git(root, 'add', '--intent-to-add', '--', *new)
-    _git(root, 'commit', '--only', '-m', args.message, '--', *result['paths'])
+    _git(root, 'commit', '--only', '-m', final_message, '--', *result['paths'])
     return dict(result, status='committed', commit=_git(root, 'rev-parse', 'HEAD').strip())

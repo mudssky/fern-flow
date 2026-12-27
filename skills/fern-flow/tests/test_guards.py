@@ -146,7 +146,7 @@ class TestGuards(Project):
         self.reject_archive(busy)
         (self.base / '.current-task').unlink()
 
-        for resolution, branch in (('superseded', None), ('cancelled', 'main'), ('cancelled', ' ')):
+        for resolution, branch in (('superseded', None), ('cancelled', 'main'), ('cancelled', ' '), ('deferred', None)):
             with self.subTest(resolution=resolution, branch=branch):
                 legacy_name = self.create(f'plan-{resolution}-{branch or "none"}'.replace(' ', 'blank'))
                 legacy_path = self.tasks / legacy_name / 'task.json'
@@ -157,6 +157,20 @@ class TestGuards(Project):
                 self.assertTrue(res['archived'])
                 self.assertEqual(res['resolution'], resolution)
                 self.assertFalse((self.tasks / legacy_name).exists())
+
+        # blocked 态无 worktree 时也允许 deferred 非交付归档，但存在 worktree 仍拦截
+        blk_name = self.create('blk-deferred')
+        self.invoke('update', blk_name, '--status', 'blocked', '--reason', '外部阻塞')
+        blk_path = self.tasks / blk_name / 'task.json'
+        blk_rec = json.loads(blk_path.read_text(encoding='utf-8'))
+        blk_rec.update(branch=None, base_branch='main', worktree_path='/tmp/wt')
+        blk_path.write_text(json.dumps(blk_rec), encoding='utf-8')
+        self.invoke('archive', blk_name, '--resolution', 'deferred', '--reason', '长期暂缓', ok=False)
+        blk_rec.update(worktree_path=None)
+        blk_path.write_text(json.dumps(blk_rec), encoding='utf-8')
+        blk_res = self.invoke('archive', blk_name, '--resolution', 'deferred', '--reason', '长期暂缓')
+        self.assertTrue(blk_res['archived'])
+        self.assertEqual(blk_res['resolution'], 'deferred')
 
     def test_coordination_parent_relaxes_empty_manifest_and_null_branch_but_keeps_protections(self):
         # 叶子任务的空清单仍必须拦截

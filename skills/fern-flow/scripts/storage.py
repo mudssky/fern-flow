@@ -20,6 +20,8 @@ _FENCE_RE = re.compile(r'`{3,}|~{3,}')
 VALID_PROVIDERS = ('github', 'gitlab', 'gitea', 'generic')
 VALID_REF_KINDS = ('issue', 'epic', 'milestone')
 VALID_CHECKPOINTS = ('review', 'none')
+VALID_STATUSES = ('planning', 'in_progress', 'review', 'blocked', 'completed')
+VALID_NON_DELIVERY_RESOLUTIONS = ('cancelled', 'superseded', 'deferred')
 
 
 def validate_external_ref(raw: object, *, label: str = 'external_ref') -> dict[str, object]:
@@ -130,7 +132,7 @@ def _validated(record: dict) -> dict:
     if 'name' in data:
         check_name(data['name'])
     _text(data.get('title'), 'title')
-    if data.get('status') not in ('planning', 'in_progress', 'completed'):
+    if data.get('status') not in VALID_STATUSES:
         raise ValueError(f"未知任务状态 status：{data.get('status')!r}")
     if 'priority' in data and data['priority'] not in ('P0', 'P1', 'P2', 'P3'):
         raise ValueError('priority 必须为 P0 到 P3')
@@ -172,6 +174,15 @@ def _validated(record: dict) -> dict:
     ext_ref = ff_meta.get('external_ref')
     if ext_ref is not None:
         ff_meta['external_ref'] = validate_external_ref(ext_ref, label='meta.fernflow.external_ref')
+    hold_reason = ff_meta.get('hold_reason')
+    if hold_reason is not None and (not isinstance(hold_reason, str) or not hold_reason.strip()):
+        raise ValueError('meta.fernflow.hold_reason 必须为非空字符串或 null')
+    if 'contributors' in ff_meta:
+        raw_contributors = ff_meta['contributors']
+        if not isinstance(raw_contributors, list):
+            raise ValueError('meta.fernflow.contributors 必须是贡献者对象数组')
+        from attribution import merge_contributors
+        ff_meta['contributors'] = merge_contributors([], raw_contributors)
     return data
 
 
@@ -187,7 +198,8 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
              external_ref: dict[str, object] | None = None,
              roadmap: str | None = None,
              milestone: str | None = None,
-             checkpoint: str | None = None) -> dict:
+             checkpoint: str | None = None,
+             contributors: list[dict[str, str]] | None = None) -> dict:
     """按 Trellis 字段协议创建内存中的规划任务，不读取 Git 或写入文件。"""
     creator = _text(creator, 'creator').strip()
     meta: dict[str, object] = {}
@@ -202,6 +214,8 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
         ff['milestone'] = milestone
     if checkpoint is not None:
         ff['checkpoint'] = checkpoint
+    if contributors:
+        ff['contributors'] = contributors
     if ff:
         meta['fernflow'] = ff
     return _validated({

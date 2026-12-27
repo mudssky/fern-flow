@@ -148,6 +148,8 @@ class Catalog:
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),
                 'resolution': ff.get('resolution'),
+                'hold_reason': ff.get('hold_reason'),
+                'contributors': list(ff.get('contributors', [])),
                 'roadmap': ff.get('roadmap'),
                 'milestone': ff.get('milestone'),
                 'checkpoint': ff.get('checkpoint'),

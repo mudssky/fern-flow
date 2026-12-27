@@ -8,12 +8,60 @@ from pathlib import Path
 
 import archive
 import relations
+from attribution import detect_host_and_model, merge_contributors, parse_model_input
 from catalog import Catalog
 from config import Config, feedback_hint
 from repos import (dedupe_repos, detect_cwd_repo, infer_scope_from_repos,
                    resolve_repo_input, validate_scope_name)
-from storage import TASK_DIR_RE, check_name, is_link, new_task, save_tasks
+from storage import (
+    TASK_DIR_RE,
+    VALID_NON_DELIVERY_RESOLUTIONS,
+    check_name,
+    is_link,
+    new_task,
+    save_tasks,
+)
 from trellis_guard import guard
+
+
+def _collect_contributors(
+    cfg: Config,
+    args,
+    *,
+    auto_probe: bool,
+) -> list[dict[str, str]]:
+    """解析显式 --model 参数或按 attribution 配置自动探测当前宿主与模型。"""
+    raw_models = list(getattr(args, 'model', None) or [])
+    detected = detect_host_and_model(cwd=cfg.project) if (auto_probe or raw_models) else {'model': '', 'host': ''}
+    if raw_models:
+        parsed = [parse_model_input(item, default_host=detected.get('host', '')) for item in raw_models]
+        return merge_contributors([], parsed)
+    if auto_probe and str(cfg.attribution.get('mode', 'off')) != 'off' and detected.get('model'):
+        entry: dict[str, str] = {'model': detected['model']}
+        if detected.get('host'):
+            entry['host'] = detected['host']
+        return [entry]
+    return []
+
+
+def _cleanup_empty_ff_meta(record: dict) -> None:
+    """清理空的 meta.fernflow 壳，避免污染 Trellis 兼容记录。"""
+    meta = record.get('meta')
+    if isinstance(meta, dict):
+        ff = meta.get('fernflow')
+        if isinstance(ff, dict) and not ff:
+            meta.pop('fernflow', None)
+
+
+def _merge_record_contributors(record: dict, additions: list[dict[str, str]]) -> None:
+    """将新贡献者合并去重写入 task.json 的 meta.fernflow.contributors。"""
+    if not additions:
+        return
+    ff_meta = record.setdefault('meta', {}).setdefault('fernflow', {})
+    existing = ff_meta.get('contributors') if isinstance(ff_meta.get('contributors'), list) else []
+    merged = merge_contributors(existing, additions)
+    if merged:
+        ff_meta['contributors'] = merged
 
 
 @contextmanager
@@ -149,9 +197,11 @@ def _create(cfg: Config, db: Catalog, args) -> str:
         hint = f"（可选：{', '.join(sorted(configured))}）" if configured else ''
         raise ValueError(f'当前工作区已开启 workspace.requireScope，创建任务必须指定 --scope{hint}')
 
+    contributors = _collect_contributors(cfg, args, auto_probe=True)
     db.records[name] = new_task(title, slug, description, priority=args.priority,
                                 creator=args.creator, scope=scope, repos=repo_entries or None,
-                                external_ref=external_ref, checkpoint=checkpoint)
+                                external_ref=external_ref, checkpoint=checkpoint,
+                                contributors=contributors or None)
     _save_links(db, args, name, create=True)
     db.paths[name] = db.tasks / name
     return name
@@ -168,15 +218,25 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     no_close = bool(getattr(args, 'no_close_on_merge', False))
     checkpoint = getattr(args, 'checkpoint', None)
     clear_checkpoint = bool(getattr(args, 'clear_checkpoint', False))
+    hold_reason = getattr(args, 'reason', None)
+    raw_models = list(getattr(args, 'model', None) or [])
+    clear_contributors = bool(getattr(args, 'clear_contributors', False))
     if not any([args.status, args.title, args.description, args.priority,
                 raw_scope is not None, clear_scope, raw_repos, clear_repos,
                 raw_ext_ref is not None, clear_ext_ref,
-                checkpoint is not None, clear_checkpoint]):
+                checkpoint is not None, clear_checkpoint,
+                hold_reason is not None, raw_models, clear_contributors]):
         raise ValueError('没有需要更新的字段')
     if getattr(args, 'waive_verify', None) is not None and (args.status != 'completed' or not args.verified):
         raise ValueError('--waive-verify 仅可与 --status completed --verified 一同使用')
     if record['status'] == 'completed':
         raise ValueError('已完成的任务不可直接修改；请先归档并恢复，或创建后续任务')
+    target_status = args.status or record['status']
+    if hold_reason is not None:
+        if not hold_reason.strip():
+            raise ValueError('--reason 不能为空')
+        if target_status not in ('review', 'blocked'):
+            raise ValueError('--reason 仅适用于 review 或 blocked 状态')
     for key in ('title', 'description', 'priority'):
         value = getattr(args, key)
         if value is not None:
@@ -193,8 +253,7 @@ def _update(cfg: Config, db: Catalog, args, name: str):
         ff_meta = record.get('meta', {}).get('fernflow', {})
         if isinstance(ff_meta, dict):
             ff_meta.pop('repos', None)
-            if not ff_meta and isinstance(record.get('meta'), dict):
-                record['meta'].pop('fernflow', None)
+            _cleanup_empty_ff_meta(record)
     elif raw_repos:
         resolved_repos = dedupe_repos([resolve_repo_input(cfg.project, item) for item in raw_repos])
         record.setdefault('meta', {}).setdefault('fernflow', {})['repos'] = resolved_repos
@@ -206,8 +265,7 @@ def _update(cfg: Config, db: Catalog, args, name: str):
         ff_meta = record.get('meta', {}).get('fernflow', {})
         if isinstance(ff_meta, dict):
             ff_meta.pop('external_ref', None)
-            if not ff_meta and isinstance(record.get('meta'), dict):
-                record['meta'].pop('fernflow', None)
+            _cleanup_empty_ff_meta(record)
     elif raw_ext_ref is not None:
         from roadmap import parse_external_ref_input
         parsed_ref = parse_external_ref_input(
@@ -220,14 +278,21 @@ def _update(cfg: Config, db: Catalog, args, name: str):
         ff_meta = record.get('meta', {}).get('fernflow', {})
         if isinstance(ff_meta, dict):
             ff_meta.pop('checkpoint', None)
-            if not ff_meta and isinstance(record.get('meta'), dict):
-                record['meta'].pop('fernflow', None)
+            _cleanup_empty_ff_meta(record)
     elif checkpoint is not None:
         record.setdefault('meta', {}).setdefault('fernflow', {})['checkpoint'] = checkpoint
+    if clear_contributors:
+        ff_meta = record.get('meta', {}).get('fernflow', {})
+        if isinstance(ff_meta, dict):
+            ff_meta.pop('contributors', None)
+            _cleanup_empty_ff_meta(record)
+    else:
+        additions = _collect_contributors(cfg, args, auto_probe=bool(args.status))
+        _merge_record_contributors(record, additions)
     if args.status == 'completed':
-        if record['status'] != 'in_progress':
+        if record['status'] not in ('in_progress', 'review'):
             raise ValueError(
-                f"任务当前状态为 {record['status']}，完成任务需要先进入实施态："
+                f"任务当前状态为 {record['status']}，完成任务需要先进入实施态或待审态："
                 f"task update {name} --status in_progress"
             )
         if not args.verified:
@@ -242,14 +307,28 @@ def _update(cfg: Config, db: Catalog, args, name: str):
         if waiver:
             record.setdefault('meta', {}).setdefault('fernflow', {})['verify_waiver'] = waiver
         record['completedAt'] = date.today().isoformat()
+    elif args.status == 'review':
+        if record['status'] == 'planning':
+            raise ValueError(
+                f"任务当前状态为 planning，进入待审态前须先进入实施态："
+                f"task update {name} --status in_progress"
+            )
     elif args.status == 'in_progress':
         relations.ready(db.records, name, finishing=False)
     if args.status:
         record['status'] = args.status
+    if target_status in ('review', 'blocked'):
+        if hold_reason is not None:
+            record.setdefault('meta', {}).setdefault('fernflow', {})['hold_reason'] = hold_reason.strip()
+    elif args.status in ('planning', 'in_progress', 'completed'):
+        ff_meta = record.get('meta', {}).get('fernflow', {})
+        if isinstance(ff_meta, dict) and 'hold_reason' in ff_meta:
+            ff_meta.pop('hold_reason', None)
+            _cleanup_empty_ff_meta(record)
     save_tasks({db.paths[name]: record})
 
 
-def _move(db: Catalog, args, name: str):
+def _move(cfg: Config, db: Catalog, args, name: str):
     record = db.records[name]
     restore = args.action == 'restore'
     relations.validate(db.records, name)
@@ -258,25 +337,31 @@ def _move(db: Catalog, args, name: str):
         if parent and (parent in db.archived or db.records[parent]['status'] == 'completed'):
             raise ValueError(f'请先恢复父任务：{parent}')
         for key, other in db.records.items():
-            if name in relations.deps(other) and (other['status'] == 'in_progress' or relations.delivered(other)):
-                raise ValueError(f'实施中或已交付的任务 {key} 依赖此项，建议另建后续任务')
+            if name in relations.deps(other) and (other['status'] in ('in_progress', 'review') or relations.delivered(other)):
+                raise ValueError(f'实施中、待审中或已交付的任务 {key} 依赖此项，建议另建后续任务')
         record.update(status='planning', completedAt=None)
         meta = record.get('meta', {}).get('fernflow', {})
-        if meta.get('resolution') in ('cancelled', 'superseded'):
-            meta['previous_resolution'] = {k: meta.pop(k) for k in ('resolution', 'reason') if k in meta}
+        if isinstance(meta, dict):
+            meta.pop('hold_reason', None)
+            if meta.get('resolution') in VALID_NON_DELIVERY_RESOLUTIONS:
+                meta['previous_resolution'] = {k: meta.pop(k) for k in ('resolution', 'reason') if k in meta}
+            _cleanup_empty_ff_meta(record)
     elif args.resolution:
         if not args.reason or not args.reason.strip() or record['status'] == 'completed':
             raise ValueError('非交付归档仅适用于未完成任务，必须提供 --reason')
         if any(c not in db.archived for c in record['children']):
             raise ValueError('请先处理未归档的子任务')
-        record.setdefault('meta', {}).setdefault('fernflow', {}).update(
-            resolution=args.resolution, reason=args.reason.strip())
+        ff_meta = record.setdefault('meta', {}).setdefault('fernflow', {})
+        ff_meta.pop('hold_reason', None)
+        ff_meta.update(resolution=args.resolution, reason=args.reason.strip())
+        _merge_record_contributors(record, _collect_contributors(cfg, args, auto_probe=True))
         record.update(status='completed', completedAt=date.today().isoformat())
     else:
         if not relations.delivered(record) or args.reason:
-            raise ValueError('请先验收并完成任务；取消或替代须指定 --resolution 和 --reason')
+            raise ValueError('请先验收并完成任务；取消、替代或暂缓须指定 --resolution 和 --reason')
         relations.ready(db.records, name, finishing=True)
         archive.check_complete(db.paths[name])
+        _merge_record_contributors(record, _collect_contributors(cfg, args, auto_probe=True))
     db.paths[name] = archive.relocate(db.tasks, db.paths[name], record, restore=restore)
     if restore:
         db.archived.remove(name)
@@ -314,7 +399,7 @@ def mutate(cfg: Config, args) -> dict:
                     db.records[name],
                     resolution=getattr(args, 'resolution', None),
                 )
-                _move(db, args, name)
+                _move(cfg, db, args, name)
         res = dict(db.summary(name), path=str(db.paths[name]))
         if args.action == 'update' and args.status == 'completed':
             hint = feedback_hint(cfg)

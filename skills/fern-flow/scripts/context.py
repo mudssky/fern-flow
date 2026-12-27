@@ -18,7 +18,13 @@ from spec_ops import (
 from storage import is_link, step_fence
 
 
-_PHASE = {'planning': 'brainstorm', 'in_progress': 'implement', 'completed': 'finish'}
+_PHASE = {
+    'planning': 'brainstorm',
+    'in_progress': 'implement',
+    'review': 'review',
+    'blocked': 'implement',
+    'completed': 'finish',
+}
 _VALID_PHASES = ('brainstorm', 'implement', 'review', 'finish')
 _CORE = ('prd.md', 'design.md', 'implement.md')
 _ACCEPTANCE = r'验收|acceptance|definition of done'

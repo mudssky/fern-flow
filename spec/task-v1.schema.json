@@ -10,7 +10,7 @@
     "name": { "type": "string", "minLength": 1 },
     "title": { "type": "string", "minLength": 1 },
     "description": { "type": "string" },
-    "status": { "type": "string", "enum": ["planning", "in_progress", "completed"] },
+    "status": { "type": "string", "enum": ["planning", "in_progress", "review", "blocked", "completed"] },
     "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
     "dev_type": { "type": ["string", "null"] },
     "scope": { "type": ["string", "null"] },
@@ -62,9 +62,21 @@
             },
             "resolution": {
               "type": "string",
-              "enum": ["cancelled", "superseded"]
+              "enum": ["cancelled", "superseded", "deferred"]
             },
             "reason": { "type": "string" },
+            "hold_reason": { "type": ["string", "null"] },
+            "contributors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["model"],
+                "properties": {
+                  "model": { "type": "string", "minLength": 1 },
+                  "host": { "type": ["string", "null"] }
+                }
+              }
+            },
             "roadmap": { "type": ["string", "null"] },
             "milestone": { "type": ["string", "null"] },
             "checkpoint": {

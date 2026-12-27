@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 from config import Config
-from storage import is_link, load_strict_json
+from storage import VALID_NON_DELIVERY_RESOLUTIONS, is_link, load_strict_json
 
 _VERIFIED_VERSIONS = ('0.6.17',)
 
@@ -96,14 +96,14 @@ def guard(
     if record is None:
         raise ValueError('缺少 Trellis 归档元数据')
     # 三类旧 Trellis 历史记录常遗留建项默认 base_branch=main 与 branch=null：
-    # 1. planning 态未开工任务的 cancelled/superseded 非交付归档；
+    # 1. planning/blocked 态任务的 cancelled/superseded/deferred 非交付归档（含未开独立分支的挂起项）；
     # 2. 已验收完成（completed）且从未在 Trellis 建立独立分支或 worktree 的任务（直接经 FernFlow 交付）；
     # 3. 仅协调子任务、无独立分支/worktree 的父任务（子任务交付/归档前置仍由 _move 强制校验）。
-    # 若存在 worktree_path、branch==base_branch 或会话占用，仍严格拦截。
+    # 若存在 worktree_path、branch==base_branch（非 planning/blocked 非交付归档）或会话占用，仍严格拦截。
     branch = (record.get('branch') or '').strip()
     worktree = (record.get('worktree_path') or '').strip()
     skip_branch_check = (
-        (record.get('status') == 'planning' and resolution in ('cancelled', 'superseded'))
+        (record.get('status') in ('planning', 'blocked') and resolution in VALID_NON_DELIVERY_RESOLUTIONS and not worktree)
         or (record.get('status') == 'completed' and not branch and not worktree)
         or (_is_coordination_parent(record) and not branch)
     )

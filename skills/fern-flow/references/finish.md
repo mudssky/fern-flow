@@ -5,7 +5,7 @@
 1. 用 `task context <任务> --phase finish` 逐项比较约定的预期与实测结果，检查实际变更和前置交付；若项目启用了审查阶段或命中必查 `stageHooks`，同时核对 [Review](review.md) 结论无未解 `Blocker`。不得按现有实现倒改验收条件。复用仍有效的验证结果，补验缺失或变更后已失效的部分。父项须验证跨子项场景。纯协调父项若仍为 `planning`，仅在子项均已交付且用户授权整体验收后，先 `task update PARENT --status in_progress` 再验收。
 2. 在已有实施记录或 PRD 末尾写实际交付、验证证据、方案差异和遗留事项。未通过或未验证时保留未勾选项，说明阻塞和下一步，不声明完成。
 3. **复核工程规范**：每个单元验收通过后、工作提交前执行，关闭提交也不跳过。读 `task config current` 核对规范目录、来源与本次模式的 `updateSpec`；若项目存在 `spec/` 目录，可先用 `task spec match --git-diff` 定位相关活跃规范（尚未初始化 `spec/` 目录时无需空跑），再按 [Update Spec](update-spec.md) 双向判断（含能否由代码检查/测试/lint/format 兜底、新增/修订与是否推翻/淘汰旧规范）并执行权限内的更新（删除或归档旧规范仍须明确确认）。在交付记录附一行「规范：结论 — 理由」（新增、修订、归档建议、已有覆盖、无需更新或冲突；区分建议与已写入），注明已有条目、建议位置或实际修改与核验结果。只查询、只移动旧任务不补写。
-4. 仅对已实施且实际验收通过的 `in_progress` 任务执行 `task update <任务> --status completed --verified`（切勿跳过 `in_progress`、漏传 `--verified` 或在清单仍含 `- [ ]` 时调用；该步失败时停止后续 `archive` / `commit` 串联）。若返回中出现 `feedback_hint`（表示已开启 `feedback` 配置）且本次确实遇到 FernFlow 命令、文档或流程摩擦，可顺手执行 `task feedback add --category <cli|doc|workflow|bug|idea> --summary "<简述>" [--task <ID>]`；一路顺畅则跳过，不写夸奖、不写进业务 PRD。若项目启用了 `verify.gate`，脚本会自动校验任务目录 `verify.json` 已通过且业务代码自验证后未发生新改动（仅改任务文档不触发过期）；过期或失败时重跑 `task verify <任务>`，禁止绕过（仅用户显式授权豁免时附 `--waive-verify "<原因>"`）。检查拒绝时找出原因，不通过删除清单、伪造勾选或取消任务规避。
+4. 仅对已实施且实际验收通过的 `in_progress` 或 `review` 任务执行 `task update <任务> --status completed --verified`（切勿从 `planning`/`blocked` 直接结项、漏传 `--verified` 或在清单仍含 `- [ ]` 时调用；若需先提交部署/审阅再观察验收，可先切 `--status review --reason "..."` 并做阶段提交，观察通过后再结项；该步失败时停止后续 `archive` / `commit` 串联）。若返回中出现 `feedback_hint`（表示已开启 `feedback` 配置）且本次确实遇到 FernFlow 命令、文档或流程摩擦，可顺手执行 `task feedback add --category <cli|doc|workflow|bug|idea> --summary "<简述>" [--task <ID>]`；一路顺畅则跳过，不写夸奖、不写进业务 PRD。若项目启用了 `verify.gate`，脚本会自动校验任务目录 `verify.json` 已通过且业务代码自验证后未发生新改动（仅改任务文档不触发过期）；过期或失败时重跑 `task verify <任务>`，禁止绕过（仅用户显式授权豁免时附 `--waive-verify "<原因>"`）。检查拒绝时找出原因，不通过删除清单、伪造勾选或取消任务规避。
 5. **先交付工作**：仅本次获准实施且通过验收的单元按[提交规则](commits.md)默认各做一次本地工作提交，不另问。本地提交完成后可调用 `task push`（多仓场景按需附 `--repo`），由脚本按 `push` 策略自动推送需求分支或对受保护分支/关闭策略返回明确指引。只验收、只收尾或续看已完成任务不补提业务代码。工作提交失败先核实，未解决时保留对应任务和证据，说明阻塞；按约定关闭提交不算失败。
 6. **推送/PR/Tag 后等待 CI**（仅已执行远程推送、PR 或 Tag 时）：若 `verify.ci.mode` 为 `watch` 或 `required`，在 `task push` 成功推送、创建或更新 PR、或推 tag 后必须执行 `task verify [<任务>] --ci` 等待精确提交 SHA 的 CI 终态结果再收口。遇到失败按 `onFailure` 处理（`report` 汇报失败日志，`fix` 在 `maxFixRounds` 上限内修复重试）；遇到超时或待人工审批立即停下报阻塞。
 
@@ -19,5 +19,5 @@
 
 ## 其他动作
 
-- **暂停或取消**：暂停只记原因与恢复条件。明确要求取消或替代并归档未完成任务时，先处理未归档子项，再分别用 `--resolution cancelled` 或 `--resolution superseded` 并加 `--reason`。取消或替代不计作已交付、不提交业务代码；归档后可按授权和[提交规则](commits.md)用 `task commit archive` 提交归档记录。涉及缩减父级范围先按[任务关系](hierarchy.md)处理。
+- **阻塞、暂缓、取消或替代**：短期外部卡点用 `task update <任务> --status blocked --reason "<阻塞原因与解锁条件>"` 保留在活跃区；长期预计不启动的任务，以及明确要求取消或替代并归档的未完成任务，先处理未归档子项，再分别用 `--resolution deferred`、`--resolution cancelled` 或 `--resolution superseded` 并加 `--reason`。三类非交付归档均不计作已交付、不提交业务代码；归档后可按授权和[提交规则](commits.md)用 `task commit archive` 提交归档记录，日后如需重拾可用 `task restore <任务>` 恢复。涉及缩减父级范围先按[任务关系](hierarchy.md)处理。
 - **恢复**：先用 `task list --archived` 定位，明确要求重开后才执行 `task restore <任务>`。恢复到 `planning`，保留旧证据，重新确认范围；父级未恢复或已有交付依赖时遵守脚本限制，必要时另建后续任务。恢复不是实施授权。

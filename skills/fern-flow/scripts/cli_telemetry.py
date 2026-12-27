@@ -267,6 +267,7 @@ def detect_caller(
     is_tui: bool = False,
     salt: str = "",
     env: Mapping[str, str] | None = None,
+    probe_model: bool = True,
 ) -> CallerInfo:
     environ = os.environ if env is None else env
     prefix = app_env_prefix(app) if app else ""
@@ -304,6 +305,23 @@ def detect_caller(
         if raw_val:
             model = sanitize_model(raw_val)
             break
+
+    if probe_model and not model and harness in ("claude", "codex", "pi", "omp"):
+        try:
+            from attribution import probe_host_model
+
+            probe_host = harness
+            if harness == "omp" and environ.get("PI_SESSION_ID", "").strip() and not (
+                environ.get("OMP_SESSION", "").strip() or environ.get("OH_MY_PI", "").strip()
+            ):
+                probe_host = "pi"
+            home_str = environ.get("HOME", "").strip() or environ.get("USERPROFILE", "").strip()
+            probe_home = Path(home_str) if home_str else None
+            probed, _ = probe_host_model(probe_host, environ, home=probe_home)
+            if probed:
+                model = probed
+        except Exception:
+            pass
 
     session_hash = ""
     session_vars: list[str] = []

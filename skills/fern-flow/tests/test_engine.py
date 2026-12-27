@@ -314,3 +314,69 @@ class TestEngine(Project):
         done_on = self.invoke('update', t2, '--status', 'completed', '--verified')
         self.assertIn('feedback_hint', done_on)
         self.assertIn('task feedback add', done_on['feedback_hint'])
+
+    def test_review_blocked_transitions_and_deferred_archive_restore(self):
+        name = self.invoke('create', '扩展状态与暂缓', '--slug', 'ext-states', '-d', '验证五态与暂缓')['dir']
+        # planning 不能直接进 review，也不接受 --reason
+        self.reject('update', name, '--status', 'review')
+        self.reject('update', name, '--reason', '未在等待态')
+
+        # planning -> blocked 可带原因，并可进入 in_progress 自动清理 hold_reason
+        blk = self.invoke('update', name, '--status', 'blocked', '--reason', '等待外部接口就绪')
+        self.assertEqual(blk['status'], 'blocked')
+        self.assertEqual(blk['hold_reason'], '等待外部接口就绪')
+        # blocked 不能直接 completed
+        self.reject('update', name, '--status', 'completed', '--verified')
+
+        started = self.invoke('update', name, '--status', 'in_progress')
+        self.assertEqual(started['status'], 'in_progress')
+        self.assertIsNone(started['hold_reason'])
+
+        # in_progress -> review 可带待审说明，并可直接 completed --verified（清理 hold_reason）
+        rev = self.invoke('update', name, '--status', 'review', '--reason', '等待线上观察 24h')
+        self.assertEqual(rev['status'], 'review')
+        self.assertEqual(rev['hold_reason'], '等待线上观察 24h')
+        done = self.invoke('update', name, '--status', 'completed', '--verified')
+        self.assertEqual(done['status'], 'completed')
+        self.assertIsNone(done['hold_reason'])
+
+        # 长期不做任务使用 --resolution deferred 归档，不满足依赖，可用 restore 复活并保留 previous_resolution
+        later = self.invoke('create', '长期想法', '--slug', 'long-term', '-d', '下季度再做')['dir']
+        dep = self.invoke('create', '依赖项', '--slug', 'needs-later', '-d', '依赖长期项', '--depends-on', later)['dir']
+        self.reject('archive', later, '--resolution', 'deferred')
+        arch = self.invoke('archive', later, '--resolution', 'deferred', '--reason', '等待客户排期')
+        self.assertTrue(arch['archived'])
+        self.assertEqual(arch['resolution'], 'deferred')
+        # deferred 归档不算正常交付，依赖项不可开工
+        self.reject('update', dep, '--status', 'in_progress')
+        restored = self.invoke('restore', later)
+        self.assertEqual(restored['status'], 'planning')
+        self.assertIsNone(restored['resolution'])
+        rec = self.read(later)
+        self.assertEqual(rec['meta']['fernflow']['previous_resolution']['resolution'], 'deferred')
+        self.assertEqual(rec['meta']['fernflow']['previous_resolution']['reason'], '等待客户排期')
+
+    def test_task_json_multi_contributors_and_clear(self):
+        name = self.invoke(
+            'create', '多模型记录', '--slug', 'multi-contrib', '-d', '测试 task.json 署名',
+            '--model', 'claude-opus-4-6 (claude)',
+        )['dir']
+        self.assertEqual(
+            self.read(name)['meta']['fernflow']['contributors'],
+            [{'model': 'claude-opus-4-6', 'host': 'claude'}],
+        )
+        updated = self.invoke(
+            'update', name,
+            '--model', 'gpt-6.3-astra (codex)',
+            '--model', 'claude-opus-4-6',
+        )
+        self.assertEqual(
+            updated['contributors'],
+            [
+                {'model': 'claude-opus-4-6', 'host': 'claude'},
+                {'model': 'gpt-6.3-astra', 'host': 'codex'},
+            ],
+        )
+        cleared = self.invoke('update', name, '--clear-contributors')
+        self.assertEqual(cleared['contributors'], [])
+        self.assertNotIn('contributors', self.read(name).get('meta', {}).get('fernflow', {}))

@@ -9,7 +9,7 @@
 ## 字段来源（从高到低）
 
 1. 单次 `--project`（项目根）、`--root`（数据目录）、`--trellis`（接入策略）。
-2. `FERNFLOW_PROJECT`、`FERNFLOW_ROOT`、`FERNFLOW_TRELLIS`、`FERNFLOW_FEEDBACK`。
+2. `FERNFLOW_PROJECT`、`FERNFLOW_ROOT`、`FERNFLOW_TRELLIS`、`FERNFLOW_FEEDBACK`、`FERNFLOW_ATTRIBUTION`。
 3. 本机配置按以下顺序只读取第一个已存在的文件（确认已忽略再保存）：`.agents/fernflow.local.json`、`.trellis/fernflow.local.json`、`.fernflow/config.local.json`。重复本机配置不混合并警告。
 4. 共享配置按以下顺序只读取第一个已存在的文件：`.agents/fernflow.json`、`.agents/fernflow/config.json`、`.fernflow.json`、`.trellis/fernflow.json`、`.fernflow/config.json`。重复配置不混合。
 5. 用户级 `$XDG_CONFIG_HOME/fernflow/config.json`，默认 `$HOME/.config/fernflow/config.json`；Windows `%APPDATA%/fernflow/config.json`。
@@ -163,6 +163,12 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
   "feedback": {
     "mode": "off"
   },
+  "attribution": {
+    "mode": "off",
+    "trailerKey": "Assisted-By",
+    "includeHost": true,
+    "emailDomain": "users.noreply.local"
+  },
   "spec": {
     "maxLines": 400,
     "maxBytes": 20480,
@@ -175,6 +181,7 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 - `telemetry.enabled`：布尔值，默认 `true`。开启后 `task.py` 在数据根已存在时 best-effort 向 `<root>/.runtime/events-YYYY-MM.jsonl`（复用 `.trellis` 时隔离在 `.trellis/.runtime/fernflow/`）追加脱敏调用事件；`.runtime/` 自动受 `.gitignore` 忽略不入库，写入异常永不中断主命令；`task stats` 与 `task feedback list` 自身不写入事件避免自膨胀。
 - `telemetry.retentionDays`：非负整数，默认 `0`（永久保留，绝不在后台静默删除历史日志）。仅在主动执行 `task stats --prune [--days N] [--apply]` 且生效天数 `> 0` 时按月预览或清理过期事件文件。
 - `feedback.mode`：支持 `off`（默认）/ `on-friction` / `always`，可由 `FERNFLOW_FEEDBACK` 环境变量覆盖。关闭时零输出开销；开启后在 `task update --status completed --verified` 与 `task context --phase finish` 返回中附带简短 `feedback_hint`，引导 Agent 遇真实摩擦时通过 `task feedback add` 记录到同一 `.runtime/events-YYYY-MM.jsonl`（单一真源，兼容 Askify 观测台直采）。个人跨仓使用可在 `~/.config/fernflow/config.json` 配置 `{"version": 1, "feedback": {"mode": "on-friction"}}`，团队/多设备同步则写入项目共享配置 `.fernflow/config.json`。
+- `attribution`：控制任务记录（`meta.fernflow.contributors`）与 `task commit` 的模型署名；`mode` 支持 `off`（默认）/ `trailer` / `co-author`，可由 `FERNFLOW_ATTRIBUTION` 覆盖；详见[模型署名](attribution.md)。
 - `spec`：统一控制 `task spec match` 健康摘要与 `task spec audit` 的默认阈值（`maxLines` 单篇行数上限、`maxBytes` 单篇字节上限、`staleDays` 核验过期天数、`maxPerDir` 单目录规范数上限），均支持通过 CLI 参数单次覆盖。
 
 ## 一次配置

@@ -341,3 +341,49 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     config.resolve(self.project)
 
+    def test_attribution_layered_config_env_override_and_validation(self):
+        default_cfg = config.resolve(self.project)
+        self.assertEqual(
+            default_cfg.attribution,
+            {
+                'mode': 'off',
+                'trailerKey': 'Assisted-By',
+                'includeHost': True,
+                'emailDomain': 'users.noreply.local',
+            },
+        )
+        self.assertEqual(default_cfg.sources['attribution.mode'], 'default')
+
+        user = config._user_config()
+        shared = self.project / '.fernflow/config.json'
+        self.put(user, {'version': 1, 'attribution': {'mode': 'trailer', 'trailerKey': 'Model-By'}})
+        user_cfg = config.resolve(self.project)
+        self.assertEqual(user_cfg.attribution['mode'], 'trailer')
+        self.assertEqual(user_cfg.attribution['trailerKey'], 'Model-By')
+        self.assertEqual(user_cfg.sources['attribution.mode'], str(user))
+
+        self.put(shared, {'version': 1, 'attribution': {'mode': 'off', 'includeHost': False}})
+        shared_cfg = config.resolve(self.project)
+        self.assertEqual(shared_cfg.attribution['mode'], 'off')
+        self.assertFalse(shared_cfg.attribution['includeHost'])
+        self.assertEqual(shared_cfg.attribution['trailerKey'], 'Model-By')
+        self.assertEqual(shared_cfg.sources['attribution.mode'], str(shared))
+
+        with patch.dict(os.environ, FERNFLOW_ATTRIBUTION='co-author'):
+            env_cfg = config.resolve(self.project)
+            self.assertEqual(env_cfg.attribution['mode'], 'co-author')
+            self.assertEqual(env_cfg.sources['attribution.mode'], 'FERNFLOW_ATTRIBUTION')
+
+        for bad in (
+            {'attribution': 'trailer'},
+            {'attribution': {'mode': 'invalid'}},
+            {'attribution': {'trailerKey': 'bad key'}},
+            {'attribution': {'includeHost': 'yes'}},
+            {'attribution': {'emailDomain': 'not_a_domain'}},
+            {'attribution': {'unknownKey': 1}},
+        ):
+            with self.subTest(bad=bad):
+                self.put(shared, bad)
+                with self.assertRaises(ValueError):
+                    config.resolve(self.project)
+

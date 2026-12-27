@@ -41,27 +41,36 @@ class TestCommit(Project):
     def test_collaboration_repair_then_defer_and_resume(self):
         name = self.create('work')
         file = '文档 [1].md'
+        stage_file = 'stage.txt'
         (self.repo / file).write_text('ok', encoding='utf-8')
         (self.repo / '文档 1.md').write_text('other', encoding='utf-8')
+        (self.repo / stage_file).write_text('v1', encoding='utf-8')
+        # 未开工（planning）任务仍拒绝工作提交
         self.work(name, file, '--apply', ok=False)
         self.invoke('update', name, '--status', 'in_progress')
         plan = self.repo / '.fernflow/tasks' / name / 'implement.md'
         plan.write_text('- [ ] test', encoding='utf-8')
         done = ('update', name, '--status', 'completed', '--verified')
+        # 结项仍严格校验清单，但工作提交已与结项解耦，允许 in_progress / review 阶段提交
         self.invoke(*done, ok=False)
-        self.work(name, file, '--apply', ok=False)
+        self.assertEqual(self.work(name, stage_file)['status'], 'preview')
         self.assertEqual(self.git('ls-files'), '')
+        staged_res = self.work(name, stage_file, '--apply')
+        self.assertEqual(staged_res['commit'], self.git('rev-parse', 'HEAD'))
+        self.invoke('update', name, '--status', 'review', '--reason', '等待线上观察')
         plan.write_text('- [x] test', encoding='utf-8')
         self.invoke(*done)
         self.assertEqual(self.work(name, file)['status'], 'preview')
-        self.assertEqual(self.git('ls-files'), '')
         result = self.work(name, file, '--apply')
         self.assertEqual(result['commit'], self.git('rev-parse', 'HEAD'))
-        self.assertEqual(self.git('-c', 'core.quotePath=false', 'ls-files'), file)
+        self.assertEqual(
+            set(self.git('-c', 'core.quotePath=false', 'ls-files').splitlines()),
+            {file, stage_file},
+        )
         self.assertEqual(self.invoke('list', '--pending-archive')[0]['dir'], name)
         self.assertEqual(self.work(name, file, '--apply')['status'], 'unchanged')
         self.invoke('archive', name)
-        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
 
     def test_autonomous_units_and_one_archive_preserve_index_and_remote(self):
         parent = self.create('suite')
@@ -174,7 +183,17 @@ class TestCommit(Project):
         self.assertEqual(result['status'], 'disabled')
         self.assertTrue(Path(folder).is_dir())
         self.assertEqual(self.git('log', '--format=%s'), 'work')
-        self.invoke(*args, 'partial', '--commit', '--apply', ok=False)
+        # 归档区唯一短 slug 可直接预览/提交；出现同名 slug 冲突时才要求完整目录名
+        self.assertEqual(self.invoke(*args, 'partial', '--commit')['status'], 'preview')
+        self.assertEqual(self.invoke(*args, name, '--commit')['status'], 'preview')
+        dup = self.repo / '.fernflow/tasks/archive/2025-01/01-01-partial'
+        dup.mkdir(parents=True)
+        (dup / 'prd.md').write_text('# 旧同名归档\n', encoding='utf-8')
+        (dup / 'task.json').write_text(json.dumps({
+            'id': 'partial', 'name': 'partial', 'title': '旧同名', 'status': 'completed',
+            'parent': None, 'children': [], 'meta': {},
+        }), encoding='utf-8')
+        self.invoke(*args, 'partial', '--commit', ok=False)
         self.assertEqual(self.invoke(*args, name, '--commit')['status'], 'preview')
 
     def test_gitlink_delete_and_ambiguous_project_are_rejected(self):
@@ -194,18 +213,21 @@ class TestCommit(Project):
     def test_cancelled_and_superseded_archive_commits_and_invalid_rejects(self):
         cancelled = self.create('drop')
         superseded = self.create('old')
+        deferred = self.create('later')
         (self.repo / '.fernflow/tasks' / cancelled / 'prd.md').write_text(
             '# 取消项\n- [ ] 未完成清单\n', encoding='utf-8')
         (self.repo / 'biz.py').write_text('x = 1\n', encoding='utf-8')
         self.invoke('archive', cancelled, '--resolution', 'cancelled', '--reason', '需求取消')
         self.invoke('archive', superseded, '--resolution', 'superseded', '--reason', '由新方案替代')
+        self.invoke('archive', deferred, '--resolution', 'deferred', '--reason', '预计下季度启动')
         self.work(cancelled, 'biz.py', '--apply', ok=False)
         self.invoke('commit', 'archive', '--task', cancelled, '--file', 'biz.py',
                     '-m', 'bad', '--apply', ok=False)
-        preview = self.invoke('commit', 'archive', '--task', cancelled, '--task', superseded, '-m', 'close')
+        preview = self.invoke('commit', 'archive', '--task', 'drop', '--task', superseded,
+                              '--task', 'later', '-m', 'close')
         self.assertEqual(preview['status'], 'preview')
-        result = self.invoke('commit', 'archive', '--task', cancelled, '--task', superseded,
-                             '-m', 'close non-delivered', '--apply')
+        result = self.invoke('commit', 'archive', '--task', 'drop', '--task', superseded,
+                             '--task', 'later', '-m', 'close non-delivered', '--apply')
         self.assertEqual(result['status'], 'committed')
         self.assertEqual(self.git('status', '--porcelain', '--', 'biz.py'), '?? biz.py')
         # 非法非交付归档（缺少非空 reason 或未标记 completed）必须拒绝提交。
@@ -221,3 +243,52 @@ class TestCommit(Project):
         data['status'] = 'planning'
         meta_path.write_text(json.dumps(data), encoding='utf-8')
         self.invoke('commit', 'archive', '--task', bad, '-m', 'bad status', '--apply', ok=False)
+
+    def test_commit_model_attribution_multi_contributors_and_modes(self):
+        # 默认 attribution.mode = off，不附带署名
+        (self.repo / '.fernflow.json').write_text(json.dumps({'attribution': {'mode': 'trailer'}}), encoding='utf-8')
+        self.env['AGENT_CLI_HARNESS'] = 'claude'
+        self.env['AGENT_CLI_MODEL'] = 'claude-opus-4-6'
+        name = self.create('multi-model')
+        # 模拟 Codex 接手实施，多模型合并落盘 task.json
+        self.env['AGENT_CLI_HARNESS'] = 'codex'
+        self.env['AGENT_CLI_MODEL'] = 'gpt-6.3-astra'
+        updated = self.invoke('update', name, '--status', 'in_progress')
+        self.assertEqual(
+            updated['contributors'],
+            [
+                {'model': 'claude-opus-4-6', 'host': 'claude'},
+                {'model': 'gpt-6.3-astra', 'host': 'codex'},
+            ],
+        )
+        (self.repo / 'a.py').write_text('a = 1\n', encoding='utf-8')
+        preview = self.work(name, 'a.py')
+        self.assertEqual(preview['attribution']['status'], 'applied')
+        self.assertEqual(
+            preview['attribution']['trailers'],
+            [
+                'Assisted-By: claude-opus-4-6 (claude)',
+                'Assisted-By: gpt-6.3-astra (codex)',
+            ],
+        )
+        self.work(name, 'a.py', '--apply')
+        body = self.git('log', '-1', '--format=%B')
+        self.assertIn('Assisted-By: claude-opus-4-6 (claude)', body)
+        self.assertIn('Assisted-By: gpt-6.3-astra (codex)', body)
+
+        # --no-attribution 单次跳过
+        (self.repo / 'b.py').write_text('b = 2\n', encoding='utf-8')
+        res_skip = self.work(name, 'b.py', '--no-attribution', '--apply')
+        self.assertEqual(res_skip['attribution']['status'], 'skipped')
+        self.assertNotIn('Assisted-By:', self.git('log', '-1', '--format=%B'))
+
+        # co-author 模式 + 显式多 --model 覆盖
+        (self.repo / '.fernflow.json').write_text(
+            json.dumps({'attribution': {'mode': 'co-author', 'emailDomain': 'ai.example.test'}}),
+            encoding='utf-8',
+        )
+        (self.repo / 'c.py').write_text('c = 3\n', encoding='utf-8')
+        self.work(name, 'c.py', '--model', 'model-a (claude)', '--model', 'model-b (codex)', '--apply')
+        co_body = self.git('log', '-1', '--format=%B')
+        self.assertIn('Co-Authored-By: model-a (claude) <model-a@ai.example.test>', co_body)
+        self.assertIn('Co-Authored-By: model-b (codex) <model-b@ai.example.test>', co_body)

@@ -6,8 +6,9 @@
 
 - 默认按交付单元先提交工作，已授权且核验通过的规范变更随对应工作提交；批末另提交归档，绝不混入规范文件。三个开关见[配置](configuration.md)，不改变执行模式。明确「本次不要提交」时跳过全部提交；仅关闭工作提交不影响授权的归档记录。用户明确覆盖配置才给对应命令加 `--commit` 或 `--no-commit`，不能用来绕开项目要求。
 - 每批先预览，逐文件对照基线、实际差异和验收证据，确认无敏感信息、未获准的混杂内容或未核实的并发改动后用原参数加 `--apply`。这是 Agent 自检，不另设人工卡点。所有其他任务命令均不运行 Git 提交。
-- **工作提交**：`task commit collaborative --task ID --file src/report.py --file tests/test_report.py -m "feat: 导出报表"`。全自主改用 `autonomous`。一次仅一个已验收单元，文件相对项目根，禁止目录。纯协调项无业务差异不提交。
-- **归档提交**：归档前核对旧目录、跟踪和忽略状态，证据写在任务内。移动后用 `task commit archive --task A --task B -m "chore: 归档报表任务"`，只选本批成功移动的完整 ID（支持正常交付及带有效原因的 `cancelled`/`superseded` 归档，绝不接收业务文件）。
+- **工作提交**：`task commit collaborative --task ID --file src/report.py --file tests/test_report.py -m "feat: 导出报表"`。全自主改用 `autonomous`。工作提交与任务彻底结项解耦：`in_progress` / `review` / `blocked` / `completed` 态均可按明确 `--file` 清单分阶段安全提交（仅拦截未开工的 `planning` 态）；文件相对项目根，禁止目录与任务目录。纯协调项无业务差异不提交。
+- **归档提交**：归档前核对旧目录、跟踪和忽略状态，证据写在任务内。移动后用 `task commit archive --task A --task B -m "chore: 归档报表任务"`，支持唯一短 slug 或完整目录名（重名时要求完整 ID；支持正常交付及带有效原因的 `cancelled`/`superseded`/`deferred` 归档，绝不接收业务文件）。
+- **模型署名**：开启 `attribution` 配置或显式传 `--model`（可重复）时，预览与提交会自动合并 `task.json` 的 `meta.fernflow.contributors` 与当前宿主探测模型，按规范追加多条 Git trailer（`--no-attribution` 可单次跳过）；详情见[模型署名](attribution.md)。
 - **差异核对**：对照已跟踪旧文件的删除、新路径及收尾记录；未跟踪旧目录不应有删除。额外附件或非本批差异未经核实不执行。
 - **混合改动**：脚本无法判断未暂存内容的归属。能依据开工基线和差异明确区分时，保留已有改动并继续实施。`task commit` 按整文件提交，不能隔离同文件内的不同改动；只有整份差异均在授权范围内才交给它提交。需要按块隔离时，按项目 Git 流程仅提交本次改动，保留原有索引和工作树；无法可靠区分或隔离时，只暂停该文件的修改或提交，继续其他独立部分，不把他人内容一并提交。
 - **仓库边界与禁令**：项目根与 Git 根不一致或涉及多仓库时，不跨仓使用 `task commit`；分别核对各仓规则和精确路径。项目要求同步父仓 gitlink，或用户明确要求时，将其作为本次交付的一部分，按项目 Git 流程单独处理；用户明确禁止时遵守限制，没有更新依据时不顺带更新。不得全仓暂存、强加忽略文件或绕过钩子。
