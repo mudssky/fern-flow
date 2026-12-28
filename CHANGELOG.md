@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### 新增
+
+- **任务 Git 分支、Worktree 与 PR 元数据 CLI 维护（`branch` / `base_branch` / `worktree_path` / `pr_url`）**：
+  - `task create` 与 `task update` 新增 `--branch`、`--base-branch`、`--worktree-path`、`--pr-url` 及对应互斥 `--clear-*` 参数，复用 `task.json` 顶层 Trellis 兼容字段，严格校验 Git 分支名、拒绝内嵌凭据的 PR URL 与非法 worktree 路径（同时保持对历史 Trellis 记录的读取兼容）。
+  - `task list`、`task plan` 与 `task context <id> --phase worker`（`worker_contract`）全链路透出分支、worktree 与 PR 信息。
+  - 领域遥测白名单仅记录标志存在、绝不落盘路径/分支/URL 原文，并新增 `dirty_worktree`、`invalid_pr_url`、`invalid_branch` 细分错误码。
+- **归档前 `worktree_path` 安全防误清护栏**：
+  - `task archive` 绝不删除磁盘上的任何目录或文件；在自动清空 `task.json` 中的临时 `worktree_path` 指针（防止本机绝对路径随归档提交泄露）前，先核验磁盘目录状态：仅当目录已不存在、为空非 Git 目录或 Git 工作树完全干净（`git status --porcelain` 为空）时放行清空，并保留 `branch` / `base_branch` / `pr_url` 供追溯。
+  - 若目录仍存在未提交修改、未跟踪文件、非空非 Git 内容、符号链接或无法核验状态，直接拦截归档；确需跳过核验仅解绑元数据指针时可显式传入 `--force-clear-worktree-path`（同样绝不删盘）。
+
 ## [0.9.1] - 2026-12-28
 
 ### 修复
@@ -254,7 +266,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.9.1...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.10.0...main
+[0.10.0]: https://www.npmjs.com/package/fern-flow/v/0.10.0
 [0.9.1]: https://www.npmjs.com/package/fern-flow/v/0.9.1
 [0.9.0]: https://www.npmjs.com/package/fern-flow/v/0.9.0
 [0.8.0]: https://www.npmjs.com/package/fern-flow/v/0.8.0
