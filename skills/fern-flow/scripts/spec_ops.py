@@ -441,7 +441,7 @@ def match_specs(cfg: Config, *, files: list[str] | None = None, git_diff: bool =
             target_queries.append(query)
     if task_name:
         from catalog import Catalog, task_repos
-        db = Catalog(cfg.tasks, inspect_only=True)
+        db = Catalog(cfg.tasks, inspect_only=True, project=cfg.project)
         selected = db.select(task_name)
         target_entries.extend(task_repos(db.records[selected]))
     target_entries = dedupe_repos(target_entries)

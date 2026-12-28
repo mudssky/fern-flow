@@ -108,7 +108,12 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 
 ```json
 {
-  "execution": {"subagent": "prefer"},
+  "execution": {
+    "subagent": "prefer",
+    "maxParallel": 4,
+    "isolation": "write-scope",
+    "conflictPolicy": "split-wave"
+  },
   "review": {
     "mode": "independent",
     "minChangedFiles": 5,
@@ -124,6 +129,9 @@ JSON 按字段覆盖，`paths.tasks` 和 `paths.spec` 独立覆盖根目录推�
 ```
 
 - `execution.subagent`：`off` / `prefer`（默认）/ `required`。决定审查和 `task plan` 优先派发子代理还是在当前会话降级。
+- `execution.maxParallel`：每波最大并发任务数（正整数，默认 `4`，支持 `task plan --max-parallel N` 单次覆盖）。
+- `execution.isolation`：并发隔离模式，支持 `write-scope`（默认，同工作树按写边界互斥）与 `worktree`（可选高级模式，由支持独立 worktree 的宿主隔离并行）。
+- `execution.conflictPolicy`：同波 `write_scope` 冲突处理策略，支持 `split-wave`（默认，自动拆分为相邻子波）/ `warn`（仅告警不拆波）/ `worktree`（提示走独立 worktree 隔离）。详见 [Parallel](parallel.md)。
 - `review.mode`：`off`（默认）/ `self` / `independent`；可配合 `minChangedFiles`（正整数）和 `paths`（glob 数组）声明触发条件，二者均省略且 `mode != "off"` 时默认触发。
 - `stageHooks`：键仅限 `brainstorm` / `implement` / `review` / `finish`，每条至少含 `skill` 或 `checklist`，可选 `when`（glob 数组，省略时无条件命中）、`note`、`required`。详情见 [Review](review.md)。
 

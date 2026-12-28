@@ -1,5 +1,6 @@
 """任务索引：只读元数据，按引用载入已归档任务，不解析业务正文。"""
 
+import os
 import stat
 from pathlib import Path
 
@@ -24,6 +25,12 @@ def task_repos(record: dict) -> list[dict[str, str | None]]:
     return [dict(item) for item in raw] if isinstance(raw, list) else []
 
 
+def task_write_scope(record: dict) -> list[str]:
+    """返回任务声明的写边界路径/glob 列表（未声明时为空列表）。"""
+    raw = record.get('meta', {}).get('fernflow', {}).get('write_scope', [])
+    return [str(item) for item in raw] if isinstance(raw, list) else []
+
+
 def _slug(name: str) -> str | None:
     match = TASK_DIR_RE.fullmatch(name)
     return match[1] if match else None
@@ -39,8 +46,9 @@ def _lstat_opt(path: Path):
 class Catalog:
     """一次调用的目录快照。以完整目录名标识任务，禁止按扫描顺序消歧。"""
 
-    def __init__(self, tasks: Path, *, inspect_only: bool = False):
+    def __init__(self, tasks: Path, *, inspect_only: bool = False, project: Path | None = None):
         self.tasks = tasks
+        self.project = project.resolve() if project is not None else None
         self.inspect_only = inspect_only
         self.errors: dict[str, str] = {}
         self.records: dict[str, dict] = {}
@@ -117,8 +125,102 @@ class Catalog:
                 continue
             self._load_archive(key)
 
+    def _check_no_links_below(self, base: Path, rel_parts: tuple[str, ...]) -> None:
+        cur = base
+        for part in rel_parts:
+            cur = cur / part
+            info = _lstat_opt(cur)
+            if info is None:
+                continue
+            if is_link(info):
+                raise ValueError(f'拒绝通过符号链接定位任务：{cur}')
+
+    def _resolve_path_query(self, query: str, *, history: bool, either: bool) -> str:
+        """将当前任务库内的任务目录或文档路径安全归一为任务目录名，拒绝符号链接逃逸与跨库跨越。"""
+        text = query.strip()
+        if not text or '\x00' in text:
+            raise ValueError(f'无效的任务路径：{query!r}')
+        norm_text = text.replace('\\', '/')
+        raw_path = Path(norm_text)
+        candidates: list[Path] = []
+        if raw_path.is_absolute():
+            candidates.append(raw_path)
+        else:
+            cwd = Path.cwd()
+            candidates.append(cwd / raw_path)
+            if self.project is not None and self.project != cwd:
+                candidates.append(self.project / raw_path)
+            elif self.project is None:
+                fallback_root = self.tasks.parent.parent
+                if fallback_root != cwd:
+                    candidates.append(fallback_root / raw_path)
+
+        task_bases = [Path(os.path.normpath(str(self.tasks.absolute())))]
+        resolved_tasks = self.tasks.resolve()
+        if resolved_tasks not in task_bases:
+            task_bases.append(resolved_tasks)
+
+        cross_repo_hint: Path | None = None
+        for cand in candidates:
+            # 若输入路径在项目/当前目录内包含符号链接，先拦截防止经软链绕过边界。
+            cand_abs = Path(os.path.normpath(str(cand.absolute())))
+            for anchor in (Path.cwd(), self.project):
+                if anchor is None:
+                    continue
+                for anchor_variant in dict.fromkeys((Path(os.path.normpath(str(anchor.absolute()))), anchor.resolve())):
+                    try:
+                        rel_anchor = cand_abs.relative_to(anchor_variant)
+                    except ValueError:
+                        continue
+                    self._check_no_links_below(anchor_variant, rel_anchor.parts)
+
+            matched_rel: Path | None = None
+            matched_base: Path | None = None
+            for base in task_bases:
+                try:
+                    rel = cand_abs.relative_to(base)
+                except ValueError:
+                    continue
+                matched_rel = rel
+                matched_base = base
+                break
+
+            if matched_rel is not None and matched_base is not None:
+                self._check_no_links_below(matched_base, matched_rel.parts)
+                parts = matched_rel.parts
+                if not parts:
+                    raise ValueError(f'任务路径指向任务根目录本身，请指定具体任务目录：{query}')
+                if parts[0].casefold() == 'archive':
+                    if not (history or either):
+                        raise ValueError(f'归档任务路径需要恢复或历史查询模式：{query}')
+                    if len(parts) < 3 or not ARCHIVE_MONTH_RE.fullmatch(parts[1]):
+                        raise ValueError(f'无效的归档任务路径：{query}')
+                    return check_name(parts[2])
+                return check_name(parts[0])
+
+            # 探测是否指向另一个独立任务库（如嵌套子仓自有 .fernflow/tasks 或 .trellis/tasks）
+            if cross_repo_hint is None:
+                for anc in (cand_abs, *cand_abs.parents):
+                    if anc.name == 'tasks' and anc.parent.name in ('.fernflow', '.trellis'):
+                        try:
+                            other_resolved = anc.resolve()
+                        except OSError:
+                            other_resolved = anc
+                        if other_resolved != resolved_tasks:
+                            cross_repo_hint = anc.parent.parent
+                            break
+
+        if cross_repo_hint is not None:
+            raise ValueError(
+                f'任务路径归属另一个独立任务库（{cross_repo_hint}），'
+                f'请使用 --project {cross_repo_hint} 分别调度：{query}'
+            )
+        raise ValueError(f'任务路径不在当前任务库（{self.tasks}）内：{query}')
+
     def select(self, query: str, *, history: bool = False, either: bool = False) -> str:
-        """按完整目录名或唯一 slug 查找，返回规范目录名。"""
+        """按完整目录名、唯一 slug 或本任务库内的任务目录/文档路径查找，返回规范目录名。"""
+        if isinstance(query, str) and ('/' in query or '\\' in query):
+            query = self._resolve_path_query(query, history=history, either=either)
         check_name(query)
         pool = set(self.paths) - self.archived
         if history or either:
@@ -144,6 +246,7 @@ class Catalog:
         ext_ref = ff.get('external_ref')
         return {'dir': name, 'title': record['title'], 'status': record['status'],
                 'scope': record.get('scope'), 'repos': task_repos(record),
+                'write_scope': task_write_scope(record),
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),

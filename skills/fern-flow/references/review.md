@@ -27,7 +27,7 @@ task context <任务> --phase review
 
 ## 3. 多任务并行调度（`task plan`）
 
-处理多个具备 `depends_on` 依赖关系的任务时，运行 `task plan [--parent PARENT] [--task ID ...]` 获取确定性 `parallel_batches`：
+处理多个具备 `depends_on` 依赖关系的任务时，运行 `task plan [--parent PARENT] [--task ID或路径 ...] [--scope SCOPE] [--repo REPO] [--next]` 获取确定性 `parallel_batches` 与 `next_batch`：
 
-- 同一批次内的任务彼此无依赖，可在确认**文件边界互斥**后并行派发；
-- 严格遵守写边界：子代理仅修改各自互斥代码范围并返回验证证据；**所有 `.trellis/tasks/` 或 `.fernflow/tasks/` 元数据写入及 `task commit` 统一由主代理串行收口**，避免写锁与 Git index 冲突。
+- 同一批次内的任务彼此无依赖，且脚本会结合 `write_scope` 与多仓 `repos` 自动检测写边界冲突并按 `execution.conflictPolicy` 拆波、按 `execution.maxParallel` 切片；
+- 严格遵守写边界：派发 Worker 前用 `task context <任务> --phase worker` 组装精简边界契约，子代理仅修改各自互斥代码范围并返回验证证据；**所有 `.trellis/tasks/` 或 `.fernflow/tasks/` 元数据写入及 `task commit` 统一由主代理串行收口**，避免写锁与 Git index 冲突。完整多轮 Wave Loop 协议见 [Parallel](parallel.md)。

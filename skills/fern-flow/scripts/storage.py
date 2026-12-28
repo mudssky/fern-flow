@@ -22,6 +22,60 @@ VALID_REF_KINDS = ('issue', 'epic', 'milestone')
 VALID_CHECKPOINTS = ('review', 'none')
 VALID_STATUSES = ('planning', 'in_progress', 'review', 'blocked', 'completed')
 VALID_NON_DELIVERY_RESOLUTIONS = ('cancelled', 'superseded', 'deferred')
+_DRIVE_PREFIX_RE = re.compile(r'^[A-Za-z]:')
+_DEFAULT_FORBIDDEN_WRITE_PREFIXES = ('.fernflow', '.trellis')
+
+
+def validate_write_scope_pattern(
+    raw: object,
+    *,
+    forbidden_prefixes: tuple[str, ...] = _DEFAULT_FORBIDDEN_WRITE_PREFIXES,
+) -> str:
+    """校验并规范化单条任务写边界（相对项目根的 POSIX 路径或 glob），拒绝越界与任务元数据目录。"""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('write_scope 条目必须为非空字符串')
+    text = raw.strip().replace('\\', '/')
+    if '\x00' in text:
+        raise ValueError(f'write_scope 包含非法空字符：{raw!r}')
+    if text.startswith('/') or _DRIVE_PREFIX_RE.match(text):
+        raise ValueError(f'write_scope 必须是相对项目根的路径或 glob，不能为绝对路径：{raw!r}')
+    while text.startswith('./'):
+        text = text[2:]
+    text = re.sub(r'/+', '/', text).rstrip('/')
+    if not text or text == '.':
+        raise ValueError(f'write_scope 不能为空或当前目录 .：{raw!r}')
+    parts = text.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise ValueError(f'write_scope 不能包含 .. 或非法路径段：{raw!r}')
+    if any(part.casefold() == '.git' for part in parts):
+        raise ValueError(f'write_scope 不能指向 .git 内部：{raw!r}')
+    lowered_parts = [part.casefold() for part in parts]
+    for prefix in forbidden_prefixes:
+        clean_prefix = prefix.strip('/').replace('\\', '/').casefold()
+        if not clean_prefix:
+            continue
+        pref_parts = clean_prefix.split('/')
+        if lowered_parts[:len(pref_parts)] == pref_parts:
+            raise ValueError(f'write_scope 不能指向任务或工作流元数据目录（{prefix}）：{raw!r}')
+    return '/'.join(parts)
+
+
+def normalize_write_scope(
+    values: object,
+    *,
+    forbidden_prefixes: tuple[str, ...] = _DEFAULT_FORBIDDEN_WRITE_PREFIXES,
+) -> list[str]:
+    """校验并去重保序规范化任务 write_scope 数组。"""
+    if not isinstance(values, list):
+        raise ValueError('meta.fernflow.write_scope 必须是字符串数组')
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        norm = validate_write_scope_pattern(item, forbidden_prefixes=forbidden_prefixes)
+        if norm not in seen:
+            seen.add(norm)
+            result.append(norm)
+    return result
 
 
 def validate_external_ref(raw: object, *, label: str = 'external_ref') -> dict[str, object]:
@@ -158,6 +212,8 @@ def _validated(record: dict) -> dict:
         raise ValueError('meta 和 meta.fernflow 必须为对象')
     ff_meta = meta.get('fernflow', {})
     _references(ff_meta.get('depends_on', []), 'meta.fernflow.depends_on')
+    if 'write_scope' in ff_meta:
+        ff_meta['write_scope'] = normalize_write_scope(ff_meta['write_scope'])
     if 'repos' in ff_meta:
         raw_repos = ff_meta['repos']
         if not isinstance(raw_repos, list):
@@ -195,6 +251,7 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
              priority: str = 'P2', creator: str = 'fernflow',
              scope: str | None = None,
              repos: list[dict[str, str | None]] | None = None,
+             write_scope: list[str] | None = None,
              external_ref: dict[str, object] | None = None,
              roadmap: str | None = None,
              milestone: str | None = None,
@@ -206,6 +263,8 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
     ff: dict[str, object] = {}
     if repos:
         ff['repos'] = repos
+    if write_scope:
+        ff['write_scope'] = write_scope
     if external_ref is not None:
         ff['external_ref'] = external_ref
     if roadmap is not None:

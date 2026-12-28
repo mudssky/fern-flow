@@ -29,9 +29,16 @@ _CI_PROVIDERS = ("auto", "github", "command")
 _CI_EVENTS = ("push", "pr", "tag")
 _CI_ON_FAILURE = ("report", "fix")
 _SUBAGENT_POLICIES = ("off", "prefer", "required")
+_ISOLATION_MODES = ("write-scope", "worktree")
+_CONFLICT_POLICIES = ("split-wave", "warn", "worktree")
 _REVIEW_MODES = ("off", "self", "independent")
 _HOOK_STAGES = ("brainstorm", "implement", "review", "finish")
-_EXECUTION_DEFAULTS = {"subagent": "prefer"}
+_EXECUTION_DEFAULTS = {
+    "subagent": "prefer",
+    "maxParallel": 4,
+    "isolation": "write-scope",
+    "conflictPolicy": "split-wave",
+}
 _REVIEW_DEFAULTS = {"mode": "off", "minChangedFiles": None, "paths": []}
 _WORKSPACE_DEFAULTS = {"requireScope": False, "sharedSpec": [], "scopes": {}}
 _PUSH_MODES = ("off", "feature-only", "all")
@@ -504,6 +511,13 @@ def resolve(cwd: Path, *, project: Path | None = None, root: str | None = None,
                 exec_key = key.removeprefix("execution.")
                 if exec_key == "subagent" and value not in _SUBAGENT_POLICIES:
                     raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_SUBAGENT_POLICIES)} 之一")
+                elif exec_key == "maxParallel":
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                        raise ValueError(f"{source} 的 {key} 必须是正整数")
+                elif exec_key == "isolation" and value not in _ISOLATION_MODES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_ISOLATION_MODES)} 之一")
+                elif exec_key == "conflictPolicy" and value not in _CONFLICT_POLICIES:
+                    raise ValueError(f"{source} 的 {key} 必须是 {', '.join(_CONFLICT_POLICIES)} 之一")
                 execution_cfg[exec_key] = value
             elif key.startswith("review."):
                 rev_key = key.removeprefix("review.")

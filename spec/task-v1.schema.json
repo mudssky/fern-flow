@@ -49,6 +49,12 @@
               "uniqueItems": true,
               "items": { "type": "string", "minLength": 1 }
             },
+            "write_scope": {
+              "type": "array",
+              "uniqueItems": true,
+              "description": "Project-relative POSIX paths or globs this task is allowed to modify during parallel execution.",
+              "items": { "type": "string", "minLength": 1 }
+            },
             "repos": {
               "type": "array",
               "items": {

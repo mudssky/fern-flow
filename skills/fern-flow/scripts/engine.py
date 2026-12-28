@@ -19,6 +19,7 @@ from storage import (
     check_name,
     is_link,
     new_task,
+    normalize_write_scope,
     save_tasks,
 )
 from trellis_guard import guard
@@ -131,6 +132,20 @@ def _save_links(db: Catalog, args, name: str, *, create: bool):
     db.records.update(changes)
 
 
+def _forbidden_write_prefixes(cfg: Config) -> tuple[str, ...]:
+    """返回当前项目禁止写入的任务与工作流元数据目录前缀集合。"""
+    prefixes = ['.fernflow', '.trellis']
+    project_root = cfg.project.resolve()
+    for path in (cfg.root, cfg.tasks):
+        try:
+            rel = path.resolve().relative_to(project_root).as_posix().strip('/')
+        except ValueError:
+            continue
+        if rel and rel not in prefixes:
+            prefixes.append(rel)
+    return tuple(prefixes)
+
+
 def _validate_scope_against_config(cfg: Config, scope: str) -> str:
     clean = validate_scope_name(scope)
     configured = cfg.workspace.get('scopes', {}) if isinstance(cfg.workspace, dict) else {}
@@ -197,9 +212,15 @@ def _create(cfg: Config, db: Catalog, args) -> str:
         hint = f"（可选：{', '.join(sorted(configured))}）" if configured else ''
         raise ValueError(f'当前工作区已开启 workspace.requireScope，创建任务必须指定 --scope{hint}')
 
+    raw_write_scope = getattr(args, 'write_scope', None) or []
+    write_scope = (
+        normalize_write_scope(list(raw_write_scope), forbidden_prefixes=_forbidden_write_prefixes(cfg))
+        if raw_write_scope else None
+    )
     contributors = _collect_contributors(cfg, args, auto_probe=True)
     db.records[name] = new_task(title, slug, description, priority=args.priority,
                                 creator=args.creator, scope=scope, repos=repo_entries or None,
+                                write_scope=write_scope,
                                 external_ref=external_ref, checkpoint=checkpoint,
                                 contributors=contributors or None)
     _save_links(db, args, name, create=True)
@@ -213,6 +234,8 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     clear_scope = bool(getattr(args, 'clear_scope', False))
     raw_repos = getattr(args, 'repo', None) or []
     clear_repos = bool(getattr(args, 'clear_repos', False))
+    raw_write_scope = getattr(args, 'write_scope', None) or []
+    clear_write_scope = bool(getattr(args, 'clear_write_scope', False))
     raw_ext_ref = getattr(args, 'external_ref', None)
     clear_ext_ref = bool(getattr(args, 'clear_external_ref', False))
     no_close = bool(getattr(args, 'no_close_on_merge', False))
@@ -223,6 +246,7 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     clear_contributors = bool(getattr(args, 'clear_contributors', False))
     if not any([args.status, args.title, args.description, args.priority,
                 raw_scope is not None, clear_scope, raw_repos, clear_repos,
+                raw_write_scope, clear_write_scope,
                 raw_ext_ref is not None, clear_ext_ref,
                 checkpoint is not None, clear_checkpoint,
                 hold_reason is not None, raw_models, clear_contributors]):
@@ -261,6 +285,17 @@ def _update(cfg: Config, db: Catalog, args, name: str):
             inferred = infer_scope_from_repos(cfg.workspace, resolved_repos)
             if inferred is not None:
                 record['scope'] = inferred
+    if clear_write_scope:
+        ff_meta = record.get('meta', {}).get('fernflow', {})
+        if isinstance(ff_meta, dict):
+            ff_meta.pop('write_scope', None)
+            _cleanup_empty_ff_meta(record)
+    elif raw_write_scope:
+        norm_ws = normalize_write_scope(
+            list(raw_write_scope),
+            forbidden_prefixes=_forbidden_write_prefixes(cfg),
+        )
+        record.setdefault('meta', {}).setdefault('fernflow', {})['write_scope'] = norm_ws
     if clear_ext_ref:
         ff_meta = record.get('meta', {}).get('fernflow', {})
         if isinstance(ff_meta, dict):
@@ -374,7 +409,7 @@ def mutate(cfg: Config, args) -> dict:
     create = args.action == 'create'
     guard(cfg, '', 'check')
     with writing(cfg.tasks, create=create):
-        db = Catalog(cfg.tasks)
+        db = Catalog(cfg.tasks, project=cfg.project)
         if create:
             name = _create(cfg, db, args)
         else:

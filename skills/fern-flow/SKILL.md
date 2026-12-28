@@ -21,6 +21,7 @@ compatibility: Python 3.10+ 标准库；本地提交需 Git。
 - 查询 → `task list --tree`，历史加 `--archived`（默认最近 50 条，可按 `--month YYYY-MM` / `--limit N` / `--all` 调整），待归档加 `--pending-archive`，按路线图加 `--roadmap <id>`。只展示，不追问。
 - 继续 → 核对本会话目标或从列表消歧，读 `task context ID --level brief`（按阶段看正文用 `--phase`，需完整正文加 `--level full`）。规划未获批继续讨论，实施中按原范围续做，待归档转 Finish。切换话题不沿用旧任务。
 - 获准开发 → [Implement](references/implement.md)，按需运行 `task verify <任务>` 留证，验收通过默认分批本地提交。
+- 全自主 DAG 拆分与多轮并行 → [Parallel](references/parallel.md)（独立于 Roadmap，支持任意 `--task` 集合/路径、父子任务树、多仓 `--scope`/`--repo` 与 `--roadmap` 的 `write_scope` 冲突拆波、`task plan ... --next` 与 `task context <ID> --phase worker`）。
 - 独立审查与阶段挂钩 → [Review](references/review.md)（`task context <任务> --phase review`、`task plan`）。
 - 验收、收尾、取消、暂缓、恢复 → [Finish](references/finish.md)。收尾顺序：`in_progress`（必要时可先经 `review` 待审/待观察或 `blocked` 阻塞）→ 勾完清单 → `task update <ID> --status completed --verified` → `task archive <ID>`（长期不做可用 `--resolution deferred --reason "..."` 归档，日后 `task restore` 复活；前一步失败即停，不串跑）。**验收通过后、提交前必查规范**，不提交也须说明结论和理由。协作批末只问一次归档。
 - 模型署名与多宿主探针 → [Attribution](references/attribution.md)（`attribution.mode = off|trailer|co-author`，支持多模型记入 `task.json` 与 `task commit` 自动追加标准 Git trailer）。

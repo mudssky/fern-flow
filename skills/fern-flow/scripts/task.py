@@ -69,12 +69,19 @@ def parser() -> argparse.ArgumentParser:
     context = sub('context', help='按工作阶段加载上下文')
     context.add_argument('name')
     context.add_argument('--level', choices=['brief', 'standard', 'full'], default='standard')
-    context.add_argument('--phase', choices=['brainstorm', 'implement', 'review', 'finish'])
-    plan = sub('plan', help='按 depends_on 依赖图计算无冲突并行执行批次与调度策略')
+    context.add_argument('--phase', choices=['brainstorm', 'implement', 'review', 'finish', 'worker'])
+    plan = sub('plan', help='按 depends_on 依赖图与 write_scope 计算无冲突并行执行批次与调度策略')
     plan.add_argument('--parent', help='按指定父任务的直接子项规划批次')
     plan.add_argument('--roadmap', help='按指定路线图的里程碑顺序与检查点策略规划批次')
     plan.add_argument('--milestone', help='配合 --roadmap 仅规划指定里程碑内的任务')
-    plan.add_argument('--task', action='append', default=[], help='显式指定要规划的任务名，可重复')
+    plan.add_argument('--task', action='append', default=[], help='显式指定要规划的任务名或本任务库路径，可重复')
+    plan.add_argument('--scope', help='非路线图模式下按任务 scope 筛选（支持 unscoped）')
+    plan.add_argument('--repo', help='非路线图模式下按具体 Git 仓库筛选（路径、仓名或远端）')
+    plan.add_argument('--max-parallel', type=int, default=None, help='单次覆盖每波最大并发任务数（默认读 execution.maxParallel）')
+    plan.add_argument('--checkpoint-policy', choices=['none', 'manual', 'task', 'milestone', 'release'],
+                      help='单次覆盖检查点策略（普通模式默认 manual，可选 none/manual/task；路线图模式支持全部五项）')
+    plan.add_argument('--next', dest='only_next', action='store_true',
+                      help='仅聚焦当前可立即派发的下一波（不越过待收口的检查点）')
     plan.add_argument('--include-completed', action='store_true', help='包含已完成任务')
     create = sub('create', help='创建规划任务')
     create.add_argument('title', nargs='?', help='任务标题（使用 --from-issue 时可省略，默认拉取远端标题）')
@@ -84,6 +91,8 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument('--creator', default='fernflow')
     create.add_argument('--scope', help='可选的项目或仓库集合标识')
     create.add_argument('--repo', action='append', default=[], help='关联的具体 Git 仓库（子仓路径或远端地址，可重复）')
+    create.add_argument('--write-scope', action='append', default=[],
+                        help='任务允许修改的项目相对路径或 glob（用于并行冲突检测，可重复）')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
     create.add_argument('--external-ref', help='静态绑定外部 Issue/Epic/Milestone（支持 URL、owner/repo#N 或 provider:kind:ref）')
@@ -111,6 +120,10 @@ def parser() -> argparse.ArgumentParser:
     update_repos = update.add_mutually_exclusive_group()
     update_repos.add_argument('--repo', action='append', default=[], help='替换任务关联的具体 Git 仓库列表，可重复')
     update_repos.add_argument('--clear-repos', action='store_true', help='清除任务关联的仓库列表')
+    update_ws = update.add_mutually_exclusive_group()
+    update_ws.add_argument('--write-scope', action='append', default=[],
+                           help='替换任务允许修改的项目相对路径或 glob 列表，可重复')
+    update_ws.add_argument('--clear-write-scope', action='store_true', help='清除任务声明的写边界列表')
     update_ext = update.add_mutually_exclusive_group()
     update_ext.add_argument('--external-ref', help='绑定或更新外部 Issue/Epic/Milestone 引用')
     update_ext.add_argument('--clear-external-ref', action='store_true', help='清除任务的外部引用')
@@ -334,7 +347,7 @@ def _dispatch(cfg, args: argparse.Namespace):
             folder, task_name = None, None
             if args.name:
                 from catalog import Catalog
-                db = Catalog(cfg.tasks)
+                db = Catalog(cfg.tasks, project=cfg.project)
                 task_name = db.select(args.name)
                 folder = db.paths[task_name]
             return run_verify_ci(cfg, folder=folder, task_name=task_name,
@@ -342,7 +355,7 @@ def _dispatch(cfg, args: argparse.Namespace):
         if not args.name:
             raise ValueError('本地验证需要提供任务名，或使用 --ci 检查远端 CI')
         from catalog import Catalog
-        db = Catalog(cfg.tasks)
+        db = Catalog(cfg.tasks, project=cfg.project)
         return run_verify(cfg, db, args.name, only=args.only or None,
                           run_all=args.run_all, dry_run=args.dry_run)
     if args.action == 'roadmap':
@@ -364,7 +377,7 @@ def _dispatch(cfg, args: argparse.Namespace):
 
         rm_act = args.roadmap_action
         if rm_act in ('list', 'show', 'validate'):
-            db = Catalog(cfg.tasks, inspect_only=rm_act in ('list', 'show'))
+            db = Catalog(cfg.tasks, inspect_only=rm_act in ('list', 'show'), project=cfg.project)
             if rm_act == 'list':
                 return list_roadmaps(cfg, db, status=args.status)
             if rm_act == 'show':
@@ -373,7 +386,7 @@ def _dispatch(cfg, args: argparse.Namespace):
 
         guard(cfg, '', 'check')
         with writing(cfg.tasks, create=True):
-            db = Catalog(cfg.tasks)
+            db = Catalog(cfg.tasks, project=cfg.project)
             if rm_act == 'create':
                 ext = (
                     parse_external_ref_input(args.external_ref, default_kind='milestone')
@@ -415,7 +428,7 @@ def _dispatch(cfg, args: argparse.Namespace):
         from engine import mutate
         return mutate(cfg, args)
     from catalog import Catalog, DEFAULT_ARCHIVED_LIST_LIMIT
-    db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'))
+    db = Catalog(cfg.tasks, inspect_only=args.action in ('list', 'context'), project=cfg.project)
     if args.action == 'list':
         repo_query = args.repo
         if args.here:
@@ -459,14 +472,22 @@ def _dispatch(cfg, args: argparse.Namespace):
         if args.milestone and not args.roadmap:
             raise ValueError('--milestone 必须与 --roadmap 一同使用')
         if args.roadmap:
-            if args.parent or args.task:
-                raise ValueError('--roadmap 不能与 --parent 或 --task 同时指定')
+            if args.parent or args.task or args.scope or args.repo:
+                raise ValueError('--roadmap 不能与 --parent、--task、--scope 或 --repo 同时指定')
             return compute_roadmap_plan(cfg, db, args.roadmap,
                                         milestone_id=args.milestone,
-                                        include_completed=args.include_completed)
+                                        include_completed=args.include_completed,
+                                        max_parallel=args.max_parallel,
+                                        checkpoint_policy=args.checkpoint_policy,
+                                        only_next=args.only_next)
         return compute_parallel_batches(cfg, db, parent=args.parent,
                                         targets=args.task or None,
-                                        include_completed=args.include_completed)
+                                        scope=args.scope,
+                                        repo=args.repo,
+                                        include_completed=args.include_completed,
+                                        max_parallel=args.max_parallel,
+                                        checkpoint_policy=args.checkpoint_policy,
+                                        only_next=args.only_next)
     from context import build_context
     return build_context(cfg, db, db.select(args.name), phase=args.phase, level=args.level,
                          extra_warnings=list(db.errors.values()))

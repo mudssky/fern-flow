@@ -614,7 +614,7 @@ def peek_task_status(cfg: Config, name: str | None, *, history: bool = False) ->
         return None
     try:
         from catalog import Catalog
-        db = Catalog(cfg.tasks, inspect_only=True)
+        db = Catalog(cfg.tasks, inspect_only=True, project=cfg.project)
         if history:
             db.load_history()
         selected = db.select(name, history=history)

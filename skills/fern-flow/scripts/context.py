@@ -25,7 +25,7 @@ _PHASE = {
     'blocked': 'implement',
     'completed': 'finish',
 }
-_VALID_PHASES = ('brainstorm', 'implement', 'review', 'finish')
+_VALID_PHASES = ('brainstorm', 'implement', 'review', 'finish', 'worker')
 _CORE = ('prd.md', 'design.md', 'implement.md')
 _ACCEPTANCE = r'验收|acceptance|definition of done'
 _IMPORTANT = r'约束|限制|边界|阻塞|constraints?|limitations?|boundar|blocker'
@@ -34,6 +34,8 @@ _TOPICS = {
     'brainstorm': r'背景|决策|问题|待定|方案|background|decision|question|proposal|context',
     'implement': r'设计|方案|接口|契约|依赖|实施|计划|清单|进度|下一步|执行|验证|决策|'
                  r'design|approach|api|contract|depend|implement|plan|tasks?|checklist|progress|next|verif|decision',
+    'worker': r'设计|方案|接口|契约|依赖|实施|计划|清单|进度|下一步|执行|验证|测试|边界|约束|'
+              r'design|approach|api|contract|depend|implement|plan|tasks?|checklist|progress|next|verif|test|boundar|constraint',
     'review': r'约束|边界|契约|接口|验证|测试|风险|回归|审查|清单|交付|'
               r'constraint|boundar|contract|api|verif|test|risk|regress|review|checklist|deliver',
     'finish': r'交付|完成|验证|测试|结果|证据|遗留|偏差|收尾|取消|原因|清单|'
@@ -323,6 +325,52 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
     if phase == 'review':
         from review_plan import build_review_bundle
         payload['review'] = build_review_bundle(cfg)
+    elif phase == 'worker':
+        from review_plan import WRITE_BOUNDARY_NOTE
+        forbidden_paths: list[str] = []
+        try:
+            tasks_rel = cfg.tasks.resolve().relative_to(cfg.project.resolve()).as_posix().rstrip('/')
+            if tasks_rel:
+                forbidden_paths.append(tasks_rel)
+        except ValueError:
+            pass
+        for default_meta in ('.fernflow/tasks', '.trellis/tasks'):
+            if default_meta not in forbidden_paths:
+                forbidden_paths.append(default_meta)
+        verify_cmds = []
+        raw_cmds = cfg.verify.get('commands', {}) if isinstance(cfg.verify, dict) else {}
+        if isinstance(raw_cmds, dict):
+            for cmd_name, spec in raw_cmds.items():
+                if isinstance(spec, dict):
+                    verify_cmds.append({
+                        'name': cmd_name,
+                        'cmd': spec.get('cmd'),
+                        'cwd': spec.get('cwd'),
+                        'required': bool(spec.get('required', True)),
+                    })
+        payload['worker_contract'] = {
+            'task_dir': name,
+            'isolation': str(cfg.execution.get('isolation', 'write-scope')),
+            'allowed_repos': list(task.get('repos') or []),
+            'allowed_write_scope': list(task.get('write_scope') or []),
+            'forbidden_paths': forbidden_paths,
+            'no_task_metadata_write': True,
+            'no_git_commit': True,
+            'verify_commands': verify_cmds,
+            'required_report_fields': [
+                'changed_files',
+                'verification_evidence',
+                'risks_or_blockers',
+            ],
+            'write_boundary': WRITE_BOUNDARY_NOTE,
+        }
+        if level != 'brief' and cfg.stage_hooks.get('implement'):
+            from review_plan import _business_changed_files, evaluate_hooks
+            needs_files = any(item.get('when') for item in cfg.stage_hooks['implement'])
+            changed = _business_changed_files(cfg) if needs_files else []
+            hooks = evaluate_hooks(cfg, 'implement', changed)
+            if hooks:
+                payload['stage_hooks'] = hooks
     elif level != 'brief' and cfg.stage_hooks.get(phase):
         from review_plan import _business_changed_files, evaluate_hooks
         needs_files = any(item.get('when') for item in cfg.stage_hooks[phase])

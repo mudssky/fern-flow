@@ -69,7 +69,7 @@ def _closed_without_delivery(record: dict) -> bool:
 
 def _scope(cfg: Config, args) -> tuple[list[str], list[dict]]:
     guard(cfg, '', 'check')
-    db = Catalog(cfg.tasks)
+    db = Catalog(cfg.tasks, project=cfg.project)
     if args.kind == 'archive':
         if args.file:
             raise ValueError('归档提交仅允许按任务选择，不能附加文件')
@@ -202,7 +202,7 @@ def commit(cfg: Config, args) -> dict:
     result: dict[str, object] = {'kind': args.kind, 'source': source, 'paths': []}
     if args.kind != 'archive' and len(args.task) == 1:
         try:
-            _db = Catalog(cfg.tasks)
+            _db = Catalog(cfg.tasks, project=cfg.project)
             _tname = _db.select(args.task[0])
             _trailer = format_close_trailer(
                 _db.records[_tname].get('meta', {}).get('fernflow', {}).get('external_ref')

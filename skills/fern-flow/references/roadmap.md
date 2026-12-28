@@ -66,8 +66,10 @@ task roadmap validate
 # 输出按里程碑与 depends_on 排好的无冲突批次、gate 暂停点与 next_stop
 task plan --roadmap v0-workbench
 task plan --roadmap v0-workbench --milestone v0-3-artifacts
+# 多轮并行循环中逐波拉取当前立即可派发批次（不越过待收口检查点）
+task plan --roadmap v0-workbench --next
 ```
 
-- `checkpoint_policy` 支持 `task`（逐批/逐任务停）、`milestone`（每个里程碑收口停，推荐默认）、`release`（整份路线图收口停）、`manual`（仅在显式标记 `checkpoint: "review"` 的节点停）。
+- `checkpoint_policy` 支持 `task`（逐批/逐任务停）、`milestone`（每个里程碑收口停，推荐默认）、`release`（整份路线图收口停）、`manual`（仅在显式标记 `checkpoint: "review"` 的节点停）；单次可用 `--checkpoint-policy none|manual|task|milestone|release` 覆盖。
 - 单个关键任务可通过 `task update <id> --checkpoint review` 强制插入验收暂停点，或用 `--checkpoint none` 跳过暂停。
-- 全自主连续推进时，读 `next_stop` 即可明确“先一口气跑完哪些批次，再在哪个验收节点停下来向用户汇报”。
+- 全自主连续推进时，读 `next_stop` 并按 [Parallel](parallel.md) 循环调用 `task plan --roadmap <id> --next` 即可在到达检查点前吃满并行度；若需脱离 Roadmap 直接批量跑一组临时任务，也可用 `task plan --task <id或路径> ... --next`。
