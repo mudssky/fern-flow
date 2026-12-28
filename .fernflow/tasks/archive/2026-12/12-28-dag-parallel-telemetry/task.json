@@ -1,0 +1,35 @@
+{
+  "id": "dag-parallel-telemetry",
+  "name": "dag-parallel-telemetry",
+  "title": "修复 DAG 并行规划遥测 Bug 并补齐并行指标统计",
+  "description": "修复 task plan 遥测 batches/parallel_batches 键名不匹配 Bug，补齐 DAG 拆分、写边界冲突、检查点与 Worker 交接遥测字段及 task stats 聚合报表",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "fernflow",
+  "assignee": "fernflow",
+  "createdAt": "2026-12-28",
+  "completedAt": "2026-12-28",
+  "branch": null,
+  "base_branch": null,
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "fernflow": {
+      "contributors": [
+        {
+          "model": "gemini-4-neon",
+          "host": "claude"
+        }
+      ]
+    }
+  }
+}
