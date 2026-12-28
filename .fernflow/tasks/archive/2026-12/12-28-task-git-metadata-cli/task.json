@@ -1,0 +1,35 @@
+{
+  "id": "task-git-metadata-cli",
+  "name": "task-git-metadata-cli",
+  "title": "支持任务 Git 分支、Worktree 与 PR 元数据 CLI 维护及安全归档清理",
+  "description": "为 task create/update 新增 branch/base_branch/worktree_path/pr_url 校验与维护参数，透出至摘要与 Worker 契约，并在归档自动清空 worktree_path 元数据前核验目录内容防误清",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "fernflow",
+  "assignee": "fernflow",
+  "createdAt": "2026-12-28",
+  "completedAt": "2026-12-28",
+  "branch": null,
+  "base_branch": null,
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "fernflow": {
+      "contributors": [
+        {
+          "model": "gemini-4-neon",
+          "host": "claude"
+        }
+      ]
+    }
+  }
+}
