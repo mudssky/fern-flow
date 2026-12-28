@@ -351,6 +351,9 @@ def build_context(cfg: Config, db: Catalog, name: str, *, phase: str | None, lev
         payload['worker_contract'] = {
             'task_dir': name,
             'isolation': str(cfg.execution.get('isolation', 'write-scope')),
+            'branch': task.get('branch'),
+            'base_branch': task.get('base_branch'),
+            'worktree_path': task.get('worktree_path'),
             'allowed_repos': list(task.get('repos') or []),
             'allowed_write_scope': list(task.get('write_scope') or []),
             'forbidden_paths': forbidden_paths,

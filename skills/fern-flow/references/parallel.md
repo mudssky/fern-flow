@@ -31,7 +31,7 @@
 - **同工作树冲突策略**（见 `execution` 配置）：
   - `isolation: "write-scope"` + `conflictPolicy: "split-wave"`（默认）：检测到同波 `write_scope` 重叠时自动拆为相邻子波串行执行，杜绝互相写脏工作树；
   - `conflictPolicy: "warn"`：仅输出 `conflicts` 告警，由主代理手工协调；
-  - `isolation: "worktree"`（可选高级模式）：面向支持独立 Git worktree 的宿主，由宿主在各自 worktree/分支并行后按波次合并。
+  - `isolation: "worktree"`（可选高级模式）：面向支持独立 Git worktree 的宿主，由宿主在各自 worktree/分支并行后按波次合并；派发前由主代理通过 `task update <id> --branch <分支> --worktree-path <目录>` 登记指针（禁止直接手改 `task.json`），`task context <id> --phase worker` 会自动透出到 `worker_contract`。
 - **老任务兼容**：未声明 `write_scope` 且无法通过不相交子仓隔离的同波任务会出现在 `unscoped_warnings`，主代理并行前应核对文件边界或用 `task update <id> --write-scope ...` 补齐。
 
 ## 4. Wave Loop 6 步闭环协议

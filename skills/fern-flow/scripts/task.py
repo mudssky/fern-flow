@@ -93,6 +93,10 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument('--repo', action='append', default=[], help='关联的具体 Git 仓库（子仓路径或远端地址，可重复）')
     create.add_argument('--write-scope', action='append', default=[],
                         help='任务允许修改的项目相对路径或 glob（用于并行冲突检测，可重复）')
+    create.add_argument('--branch', help='可选记录任务关联的 Git 开发分支名')
+    create.add_argument('--base-branch', help='可选记录任务关联的 Git 基线分支名')
+    create.add_argument('--worktree-path', help='可选记录任务关联的独立 worktree 目录路径')
+    create.add_argument('--pr-url', help='可选记录任务关联的 PR/MR 链接（仅 http/https，禁止内嵌凭据）')
     create.add_argument('--parent')
     create.add_argument('--depends-on', action='append')
     create.add_argument('--external-ref', help='静态绑定外部 Issue/Epic/Milestone（支持 URL、owner/repo#N 或 provider:kind:ref）')
@@ -124,6 +128,18 @@ def parser() -> argparse.ArgumentParser:
     update_ws.add_argument('--write-scope', action='append', default=[],
                            help='替换任务允许修改的项目相对路径或 glob 列表，可重复')
     update_ws.add_argument('--clear-write-scope', action='store_true', help='清除任务声明的写边界列表')
+    update_branch = update.add_mutually_exclusive_group()
+    update_branch.add_argument('--branch', help='设置任务关联的 Git 开发分支名')
+    update_branch.add_argument('--clear-branch', action='store_true', help='清除任务关联的 Git 开发分支名')
+    update_base_branch = update.add_mutually_exclusive_group()
+    update_base_branch.add_argument('--base-branch', help='设置任务关联的 Git 基线分支名')
+    update_base_branch.add_argument('--clear-base-branch', action='store_true', help='清除任务关联的 Git 基线分支名')
+    update_wt = update.add_mutually_exclusive_group()
+    update_wt.add_argument('--worktree-path', help='设置任务关联的独立 worktree 目录路径')
+    update_wt.add_argument('--clear-worktree-path', action='store_true', help='清除任务关联的 worktree_path 指针（不删磁盘目录）')
+    update_pr = update.add_mutually_exclusive_group()
+    update_pr.add_argument('--pr-url', help='设置任务关联的 PR/MR 链接（仅 http/https，禁止内嵌凭据）')
+    update_pr.add_argument('--clear-pr-url', action='store_true', help='清除任务关联的 PR/MR 链接')
     update_ext = update.add_mutually_exclusive_group()
     update_ext.add_argument('--external-ref', help='绑定或更新外部 Issue/Epic/Milestone 引用')
     update_ext.add_argument('--clear-external-ref', action='store_true', help='清除任务的外部引用')
@@ -153,6 +169,8 @@ def parser() -> argparse.ArgumentParser:
     archive.add_argument('--reason')
     archive.add_argument('--model', action='append', default=[],
                          help='归档前追加记录参与任务的模型署名（可重复）')
+    archive.add_argument('--force-clear-worktree-path', action='store_true',
+                         help='确认跳过 worktree 目录内容核验，仅清空 task.json 中的 worktree_path 指针并归档（绝不删除磁盘目录）')
     sub('restore', help='恢复已归档任务到规划阶段').add_argument('name')
     migrate = sub('migrate', help='从 Trellis 迁移到 FernFlow 或从备份恢复')
     migrate_cmds = migrate.add_subparsers(dest='migrate_action', required=True)

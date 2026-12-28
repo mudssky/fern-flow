@@ -382,6 +382,8 @@ def _batch_item(db: Catalog, name: str, *, isolation: str) -> dict[str, object]:
         'depends_on': relations.deps(rec),
         'write_scope': task_write_scope(rec),
         'repos': task_repos(rec),
+        'branch': rec.get('branch'),
+        'worktree_path': rec.get('worktree_path'),
         'checkpoint': ff.get('checkpoint'),
         'isolation': isolation,
         'worker_context_cmd': f'task context {name} --phase worker',

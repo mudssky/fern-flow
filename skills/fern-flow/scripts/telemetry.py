@@ -147,8 +147,12 @@ def _classify_error(exc: BaseException) -> str:
     if isinstance(exc, ValueError):
         msg = str(exc)
         low = msg.lower()
+        if 'pr_url' in low:
+            return 'invalid_pr_url'
         if '链接' in msg:
             return 'symlink_rejected'
+        if 'worktree' in low and ('未提交' in msg or '仍含' in msg or '拒绝归档' in msg):
+            return 'dirty_worktree'
         if '受保护分支' in msg or 'protected' in low:
             return 'protected_branch'
         if '未完成的清单项' in msg or 'TBD 占位内容' in msg:
@@ -169,6 +173,8 @@ def _classify_error(exc: BaseException) -> str:
             return 'missing_target'
         if '状态' in msg or 'status' in low or '需要先实施' in msg or '请先验收并完成任务' in msg:
             return 'invalid_status'
+        if ('branch' in low or 'base_branch' in low) and ('无效' in msg or '不能' in msg or '必须' in msg):
+            return 'invalid_branch'
         if 'write_scope' in low:
             return 'invalid_write_scope'
         if 'scope' in low:
@@ -230,6 +236,9 @@ def _summarize_args(args) -> list[str]:
         ('verified', '--verified'), ('detach', '--detach'), ('clear_deps', '--clear-deps'),
         ('clear_scope', '--clear-scope'), ('clear_repos', '--clear-repos'),
         ('clear_write_scope', '--clear-write-scope'), ('only_next', '--next'),
+        ('clear_branch', '--clear-branch'), ('clear_base_branch', '--clear-base-branch'),
+        ('clear_worktree_path', '--clear-worktree-path'), ('clear_pr_url', '--clear-pr-url'),
+        ('force_clear_worktree_path', '--force-clear-worktree-path'),
         ('include_completed', '--include-completed'), ('include_modified', '--include-modified'),
         ('update_index', '--update-index'), ('active_only', '--active-only'),
     )
@@ -256,7 +265,11 @@ def _summarize_args(args) -> list[str]:
     scope_val = _safe_token(getattr(args, 'scope', None), max_len=64)
     if scope_val and '/' not in scope_val and '\\' not in scope_val:
         summary.append(f'--scope={scope_val}')
-    for attr, flag in (('parent', '--parent'), ('roadmap', '--roadmap'), ('milestone', '--milestone')):
+    for attr, flag in (
+        ('parent', '--parent'), ('roadmap', '--roadmap'), ('milestone', '--milestone'),
+        ('branch', '--branch'), ('base_branch', '--base-branch'),
+        ('worktree_path', '--worktree-path'), ('pr_url', '--pr-url'),
+    ):
         if getattr(args, attr, None):
             summary.append(flag)
     if getattr(args, 'waive_verify', None):

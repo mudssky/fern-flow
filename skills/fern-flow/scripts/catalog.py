@@ -247,6 +247,8 @@ class Catalog:
         return {'dir': name, 'title': record['title'], 'status': record['status'],
                 'scope': record.get('scope'), 'repos': task_repos(record),
                 'write_scope': task_write_scope(record),
+                'branch': record.get('branch'), 'base_branch': record.get('base_branch'),
+                'worktree_path': record.get('worktree_path'), 'pr_url': record.get('pr_url'),
                 'parent': record['parent'], 'children': children, 'depends_on': deps(record),
                 'progress': [done, len(children)], 'archived': name in self.archived,
                 'pending_archive': name not in self.archived and delivered(record),

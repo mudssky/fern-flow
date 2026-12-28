@@ -2,6 +2,7 @@
 
 import re
 import stat
+import subprocess
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -21,6 +22,9 @@ from storage import (
     new_task,
     normalize_write_scope,
     save_tasks,
+    validate_branch_name,
+    validate_pr_url,
+    validate_worktree_path,
 )
 from trellis_guard import guard
 
@@ -217,10 +221,20 @@ def _create(cfg: Config, db: Catalog, args) -> str:
         normalize_write_scope(list(raw_write_scope), forbidden_prefixes=_forbidden_write_prefixes(cfg))
         if raw_write_scope else None
     )
+    raw_branch = getattr(args, 'branch', None)
+    branch = validate_branch_name(raw_branch, field='branch') if raw_branch is not None else None
+    raw_base_branch = getattr(args, 'base_branch', None)
+    base_branch = validate_branch_name(raw_base_branch, field='base_branch') if raw_base_branch is not None else None
+    raw_worktree = getattr(args, 'worktree_path', None)
+    worktree_path = validate_worktree_path(raw_worktree) if raw_worktree is not None else None
+    raw_pr_url = getattr(args, 'pr_url', None)
+    pr_url = validate_pr_url(raw_pr_url) if raw_pr_url is not None else None
     contributors = _collect_contributors(cfg, args, auto_probe=True)
     db.records[name] = new_task(title, slug, description, priority=args.priority,
                                 creator=args.creator, scope=scope, repos=repo_entries or None,
                                 write_scope=write_scope,
+                                branch=branch, base_branch=base_branch,
+                                worktree_path=worktree_path, pr_url=pr_url,
                                 external_ref=external_ref, checkpoint=checkpoint,
                                 contributors=contributors or None)
     _save_links(db, args, name, create=True)
@@ -236,6 +250,14 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     clear_repos = bool(getattr(args, 'clear_repos', False))
     raw_write_scope = getattr(args, 'write_scope', None) or []
     clear_write_scope = bool(getattr(args, 'clear_write_scope', False))
+    raw_branch = getattr(args, 'branch', None)
+    clear_branch = bool(getattr(args, 'clear_branch', False))
+    raw_base_branch = getattr(args, 'base_branch', None)
+    clear_base_branch = bool(getattr(args, 'clear_base_branch', False))
+    raw_worktree = getattr(args, 'worktree_path', None)
+    clear_worktree = bool(getattr(args, 'clear_worktree_path', False))
+    raw_pr_url = getattr(args, 'pr_url', None)
+    clear_pr_url = bool(getattr(args, 'clear_pr_url', False))
     raw_ext_ref = getattr(args, 'external_ref', None)
     clear_ext_ref = bool(getattr(args, 'clear_external_ref', False))
     no_close = bool(getattr(args, 'no_close_on_merge', False))
@@ -247,6 +269,10 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     if not any([args.status, args.title, args.description, args.priority,
                 raw_scope is not None, clear_scope, raw_repos, clear_repos,
                 raw_write_scope, clear_write_scope,
+                raw_branch is not None, clear_branch,
+                raw_base_branch is not None, clear_base_branch,
+                raw_worktree is not None, clear_worktree,
+                raw_pr_url is not None, clear_pr_url,
                 raw_ext_ref is not None, clear_ext_ref,
                 checkpoint is not None, clear_checkpoint,
                 hold_reason is not None, raw_models, clear_contributors]):
@@ -296,6 +322,22 @@ def _update(cfg: Config, db: Catalog, args, name: str):
             forbidden_prefixes=_forbidden_write_prefixes(cfg),
         )
         record.setdefault('meta', {}).setdefault('fernflow', {})['write_scope'] = norm_ws
+    if clear_branch:
+        record['branch'] = None
+    elif raw_branch is not None:
+        record['branch'] = validate_branch_name(raw_branch, field='branch')
+    if clear_base_branch:
+        record['base_branch'] = None
+    elif raw_base_branch is not None:
+        record['base_branch'] = validate_branch_name(raw_base_branch, field='base_branch')
+    if clear_worktree:
+        record['worktree_path'] = None
+    elif raw_worktree is not None:
+        record['worktree_path'] = validate_worktree_path(raw_worktree)
+    if clear_pr_url:
+        record['pr_url'] = None
+    elif raw_pr_url is not None:
+        record['pr_url'] = validate_pr_url(raw_pr_url)
     if clear_ext_ref:
         ff_meta = record.get('meta', {}).get('fernflow', {})
         if isinstance(ff_meta, dict):
@@ -363,6 +405,93 @@ def _update(cfg: Config, db: Catalog, args, name: str):
     save_tasks({db.paths[name]: record})
 
 
+def _check_worktree_before_clear(cfg: Config, raw_path: str) -> None:
+    """在归档清空 task.json 的 worktree_path 指针前核验磁盘目录状态，绝不删除任何磁盘文件。"""
+    text = raw_path.strip()
+    if not text:
+        return
+    raw_obj = Path(text)
+    target = raw_obj if raw_obj.is_absolute() else (cfg.project / raw_obj)
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError(
+            f'无法核验 worktree_path 目录状态，拒绝归档并清空指针（绝不删除磁盘文件）：{text}（{exc}）'
+        ) from exc
+
+    if is_link(info):
+        raise ValueError(
+            f'worktree_path 指向符号链接，拒绝归档并清空指针（绝不删除磁盘文件）：{text}；'
+            '请先核对目标后使用 --force-clear-worktree-path 仅解绑元数据'
+        )
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(
+            f'worktree_path 指向非目录文件，拒绝归档并清空指针（绝不删除磁盘文件）：{text}；'
+            '请先核对内容后使用 --force-clear-worktree-path 仅解绑元数据'
+        )
+
+    git_marker = target / '.git'
+    is_git_wt = False
+    try:
+        ginfo = git_marker.lstat()
+    except FileNotFoundError:
+        ginfo = None
+    except OSError as exc:
+        raise ValueError(
+            f'无法核验 worktree 内 .git 状态，拒绝归档并清空指针：{text}（{exc}）'
+        ) from exc
+    if ginfo is not None:
+        if is_link(ginfo):
+            raise ValueError(f'worktree 内 .git 为符号链接，拒绝归档并清空指针：{text}')
+        is_git_wt = stat.S_ISREG(ginfo.st_mode) or stat.S_ISDIR(ginfo.st_mode)
+
+    if is_git_wt:
+        try:
+            proc = subprocess.run(
+                ['git', '-C', str(target), 'status', '--porcelain', '--untracked-files=normal'],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(
+                f'无法运行 git 核验 worktree_path 工作树状态，拒绝归档并清空指针：{text}（{exc}）；'
+                '请手工确认无未保存改动后加 --force-clear-worktree-path 仅解绑元数据'
+            ) from exc
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or '').strip().splitlines()
+            detail = err[0] if err else f'exit={proc.returncode}'
+            raise ValueError(
+                f'worktree_path 的 git status 核验失败，拒绝归档并清空指针：{text}（{detail}）；'
+                '请手工核对后加 --force-clear-worktree-path 仅解绑元数据'
+            )
+        dirty_lines = [line for line in proc.stdout.splitlines() if line.strip()]
+        if dirty_lines:
+            sample = dirty_lines[0].strip()[:80]
+            raise ValueError(
+                f'关联 worktree 仍存在 {len(dirty_lines)} 处未提交改动或未跟踪文件（首项：{sample}），'
+                f'拒绝归档并清空 worktree_path（绝不删除磁盘目录：{text}）；'
+                '请先提交/清理该目录内容，或在确认无须保留后加 --force-clear-worktree-path 仅解绑元数据'
+            )
+        return
+
+    try:
+        entries = list(target.iterdir())
+    except OSError as exc:
+        raise ValueError(
+            f'无法列出 worktree_path 目录内容，拒绝归档并清空指针：{text}（{exc}）'
+        ) from exc
+    if entries:
+        raise ValueError(
+            f'关联 worktree_path 指向非 Git 目录且仍含 {len(entries)} 项内容，'
+            f'拒绝归档并清空指针（绝不删除磁盘目录：{text}）；'
+            '请先核对/清理目录内容，或确认无须保留后加 --force-clear-worktree-path 仅解绑元数据'
+        )
+
+
 def _move(cfg: Config, db: Catalog, args, name: str):
     record = db.records[name]
     restore = args.action == 'restore'
@@ -397,6 +526,12 @@ def _move(cfg: Config, db: Catalog, args, name: str):
         relations.ready(db.records, name, finishing=True)
         archive.check_complete(db.paths[name])
         _merge_record_contributors(record, _collect_contributors(cfg, args, auto_probe=True))
+    if not restore:
+        wt_raw = (record.get('worktree_path') or '').strip()
+        if wt_raw:
+            if not getattr(args, 'force_clear_worktree_path', False):
+                _check_worktree_before_clear(cfg, wt_raw)
+            record['worktree_path'] = None
     db.paths[name] = archive.relocate(db.tasks, db.paths[name], record, restore=restore)
     if restore:
         db.archived.remove(name)

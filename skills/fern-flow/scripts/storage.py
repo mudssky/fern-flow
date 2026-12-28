@@ -9,6 +9,7 @@ import stat
 import tempfile
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 UPGRADE_BACKUP_DIR_NAME = '.backup'
 UPGRADE_BACKUP_ENTRY_PREFIX = 'fern-flow-'
@@ -76,6 +77,56 @@ def normalize_write_scope(
             seen.add(norm)
             result.append(norm)
     return result
+
+
+def validate_branch_name(raw: object, *, field: str = 'branch') -> str:
+    """校验并规范化 Git 分支名，拒绝空白、控制字符与非法 ref 语法。"""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f'{field} 必须为非空字符串')
+    name = raw.strip()
+    if (
+        any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in name)
+        or name.startswith(('-', '/', '.'))
+        or name.endswith(('/', '.', '.lock'))
+        or '..' in name
+        or '//' in name
+        or '@{' in name
+        or name == '@'
+        or any(ch in name for ch in ('~', '^', ':', '?', '*', '[', '\\'))
+    ):
+        raise ValueError(f'无效的 {field} 分支名：{raw!r}')
+    return name
+
+
+def validate_pr_url(raw: object) -> str:
+    """校验并规范化 PR/MR 链接，仅允许无内嵌凭据的 http/https URL。"""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('pr_url 必须为非空字符串')
+    text = raw.strip()
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f'无效的 pr_url（不能包含空白或控制字符）：{raw!r}')
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
+        raise ValueError(f'pr_url 必须是有效的 http/https URL：{raw!r}')
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError('pr_url 不能包含内嵌用户名或密码凭据')
+    return text
+
+
+def validate_worktree_path(raw: object) -> str:
+    """校验并规范化任务关联的 worktree_path，拒绝空串、控制字符与 .git 内部路径。"""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('worktree_path 必须为非空字符串')
+    text = raw.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f'worktree_path 不能包含控制字符或换行：{raw!r}')
+    norm = text.replace('\\', '/').rstrip('/')
+    if not norm or norm == '.':
+        raise ValueError(f'worktree_path 不能为当前目录 .：{raw!r}')
+    parts = [part for part in norm.split('/') if part]
+    if any(part.casefold() == '.git' for part in parts):
+        raise ValueError(f'worktree_path 不能指向 .git 内部：{raw!r}')
+    return text
 
 
 def validate_external_ref(raw: object, *, label: str = 'external_ref') -> dict[str, object]:
@@ -252,6 +303,10 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
              scope: str | None = None,
              repos: list[dict[str, str | None]] | None = None,
              write_scope: list[str] | None = None,
+             branch: str | None = None,
+             base_branch: str | None = None,
+             worktree_path: str | None = None,
+             pr_url: str | None = None,
              external_ref: dict[str, object] | None = None,
              roadmap: str | None = None,
              milestone: str | None = None,
@@ -282,8 +337,8 @@ def new_task(title: str, slug: str, description: str, *, parent: str | None = No
         'description': _text(description, 'description').strip(), 'status': 'planning',
         'dev_type': None, 'scope': scope, 'package': None, 'priority': priority,
         'creator': creator, 'assignee': creator, 'createdAt': date.today().isoformat(),
-        'completedAt': None, 'branch': None, 'base_branch': None, 'worktree_path': None,
-        'commit': None, 'pr_url': None, 'subtasks': [], 'children': [], 'parent': parent,
+        'completedAt': None, 'branch': branch, 'base_branch': base_branch, 'worktree_path': worktree_path,
+        'commit': None, 'pr_url': pr_url, 'subtasks': [], 'children': [], 'parent': parent,
         'relatedFiles': [], 'notes': '', 'meta': meta,
     })
 
