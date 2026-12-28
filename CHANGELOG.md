@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
+### 新增
+
+- **任务写边界声明（`meta.fernflow.write_scope`）与 Schema 扩展**：
+  - `task create` / `task update` 支持 `--write-scope <相对路径或glob>`（可重复）与 `--clear-write-scope`，统一以当前任务库所属项目根为 POSIX 坐标系，自动规范化去重并拒绝越界、绝对路径、`.git` 及任务元数据目录；同步更新 `spec/task-v1.schema.json`，完全向后兼容既有 FernFlow 与 Trellis 任务。
+- **解耦 Roadmap 的写边界冲突感知 DAG 多轮并行调度（`task plan`）**：
+  - 支持四种对等入口：任意任务集合（`--task`）、父子任务树（`--parent`）、活跃任务多仓筛选（`--scope` / `--repo`）与路线图/里程碑（`--roadmap [--milestone]`）。
+  - `execution` 配置新增 `maxParallel`（默认 `4`，支持 `--max-parallel N` 单次覆盖）、`isolation`（默认 `write-scope`，预留 `worktree`）与 `conflictPolicy`（默认 `split-wave`，可选 `warn` / `worktree`）。
+  - 同波次基于 `write_scope` 确定性检测路径与 glob 重叠并按策略自动拆波；多仓场景下绑定完全不相交子仓且未越界的任务天然豁免冲突与未标注告警。
+  - 五态低阻塞感知：`blocked` 仅级联阻塞其下游而不拖累无关独立分支；`review` 归入 `pending_review` 不重复派发实施。
+  - 统一 `checkpoint` / `next_stop` 消费与 `--next` 单波次动态拉取：非 Roadmap 模式默认 `checkpoint_policy = manual`（零阻塞跑到底，仅显式 `--checkpoint review` 停），支持 `--checkpoint-policy none|manual|task` 单次覆盖，且 `--next` 绝不越过未收口的检查点。
+- **多仓安全任务路径解析**：
+  - `Catalog.select`（覆盖 `plan --task`、`context`、`update`、`commit` 等入口）支持直接传入当前任务库内的相对/绝对任务目录路径或 `prd.md`/`task.json` 路径；严格拦截符号链接逃逸，对跨独立任务库路径明确报错指引 `--project`。
+- **Worker 精简交接包与 Wave Loop 协议**：
+  - `task context <id> --phase worker` 聚焦当前目标、验收清单、父级共享约束与上游依赖摘要，并附带结构化 `worker_contract`（含 `allowed_repos`、`allowed_write_scope`、`forbidden_paths`、`verify_commands` 与禁止写元数据/提交声明）。
+  - 新增 `references/parallel.md` 沉淀单需求全自主 DAG 拆分门槛、三段式范式与 Wave Loop 6 步闭环协议，并在核心参考文档中建立交叉引用。
+
 ## [0.8.0] - 2026-12-27
 
 ### 新增
@@ -222,7 +240,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.8.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.9.0...main
+[0.9.0]: https://www.npmjs.com/package/fern-flow/v/0.9.0
 [0.8.0]: https://www.npmjs.com/package/fern-flow/v/0.8.0
 [0.7.1]: https://www.npmjs.com/package/fern-flow/v/0.7.1
 [0.7.0]: https://www.npmjs.com/package/fern-flow/v/0.7.0

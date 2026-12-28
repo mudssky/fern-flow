@@ -25,7 +25,7 @@ PUBLIC = {
     *(f'assets/templates/{name}.md' for name in ('design', 'implement', 'prd')),
     *(f'references/{name}.md' for name in (
         'attribution', 'brainstorm', 'clean-spec', 'commits', 'configuration', 'finish', 'hierarchy',
-        'implement', 'license', 'migrate-trellis', 'review', 'roadmap', 'update-spec')),
+        'implement', 'license', 'migrate-trellis', 'parallel', 'review', 'roadmap', 'update-spec')),
     *(f'scripts/{name}.py' for name in (
         'archive', 'attribution', 'catalog', 'cli_telemetry', 'commits', 'config', 'context', 'distribution',
         'engine', 'migrate', 'migrate_import', 'migrate_patch', 'migrate_plan', 'migrate_restore',
