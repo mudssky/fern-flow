@@ -136,3 +136,29 @@ class DualTrackCliTelemetryTest(Project):
         self.invoke('feedback', 'list')
         raw_after = cli_file.read_text(encoding='utf-8')
         self.assertEqual(len(raw_after.splitlines()), len(raw_before.splitlines()))
+
+    def test_plan_cli_telemetry_records_parallel_batches_and_dag_extras(self):
+        t1 = self.invoke('create', '并行一', '--slug', 'p1', '-d', 'A', '--write-scope', 'src/a.py')
+        t2 = self.invoke('create', '并行二', '--slug', 'p2', '-d', 'B', '--write-scope', 'src/a.py')
+        self.invoke('plan', '--task', t1['dir'], '--task', t2['dir'])
+        self.invoke('plan', '--task', t1['dir'], '--task', t2['dir'], '--next')
+        self.invoke('context', t1['dir'], '--phase', 'worker')
+
+        cli_dir = cli_telemetry.app_telemetry_dir('fern-flow', env=self.env)
+        cli_file = sorted(cli_dir.glob('events-*.jsonl'))[0]
+        events = [json.loads(line) for line in cli_file.read_text(encoding='utf-8').splitlines() if line.strip()]
+        plan_evs = [e for e in events if e['cmd'] == 'plan']
+        self.assertEqual(len(plan_evs), 2)
+        self.assertEqual(plan_evs[0]['extra']['item_count'], 2)
+        self.assertEqual(plan_evs[0]['extra']['plan_mode'], 'targets')
+        self.assertFalse(plan_evs[0]['extra']['only_next'])
+        self.assertEqual(plan_evs[0]['extra']['next_batch_size'], 1)
+        self.assertEqual(plan_evs[0]['extra']['conflicts_count'], 1)
+        self.assertFalse(plan_evs[0]['extra']['blocked_by_checkpoint'])
+
+        self.assertEqual(plan_evs[1]['extra']['item_count'], 1)
+        self.assertTrue(plan_evs[1]['extra']['only_next'])
+
+        ctx_ev = [e for e in events if e['cmd'] == 'context'][0]
+        self.assertEqual(ctx_ev['extra']['phase'], 'worker')
+

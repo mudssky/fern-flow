@@ -153,6 +153,8 @@ def _classify_error(exc: BaseException) -> str:
             return 'protected_branch'
         if '未完成的清单项' in msg or 'TBD 占位内容' in msg:
             return 'incomplete_checklist'
+        if '独立任务库' in msg:
+            return 'cross_store_path'
         if '发现多个项目' in msg or '请用 --project 指定' in msg:
             return 'ambiguous_project'
         if '显式提供 --verified' in msg:
@@ -167,6 +169,8 @@ def _classify_error(exc: BaseException) -> str:
             return 'missing_target'
         if '状态' in msg or 'status' in low or '需要先实施' in msg or '请先验收并完成任务' in msg:
             return 'invalid_status'
+        if 'write_scope' in low:
+            return 'invalid_write_scope'
         if 'scope' in low:
             return 'invalid_scope'
         # 仅匹配真实仓库语义，避免路径段（如 agent-repos）误判为 invalid_repo。
@@ -225,6 +229,7 @@ def _summarize_args(args) -> list[str]:
         ('dry_run', '--dry-run'), ('ci', '--ci'), ('run_all', '--all'),
         ('verified', '--verified'), ('detach', '--detach'), ('clear_deps', '--clear-deps'),
         ('clear_scope', '--clear-scope'), ('clear_repos', '--clear-repos'),
+        ('clear_write_scope', '--clear-write-scope'), ('only_next', '--next'),
         ('include_completed', '--include-completed'), ('include_modified', '--include-modified'),
         ('update_index', '--update-index'), ('active_only', '--active-only'),
     )
@@ -236,6 +241,7 @@ def _summarize_args(args) -> list[str]:
         ('priority', '--priority'), ('resolution', '--resolution'),
         ('mode', '--mode'), ('trellis_policy', '--trellis'), ('month', '--month'),
         ('category', '--category'), ('severity', '--severity'),
+        ('checkpoint', '--checkpoint'), ('checkpoint_policy', '--checkpoint-policy'),
     )
     for attr, flag in enum_flags:
         val = _safe_token(getattr(args, attr, None), max_len=32)
@@ -244,9 +250,15 @@ def _summarize_args(args) -> list[str]:
     limit_val = getattr(args, 'limit', None)
     if isinstance(limit_val, int) and not isinstance(limit_val, bool):
         summary.append(f'--limit={limit_val}')
+    max_par = getattr(args, 'max_parallel', None)
+    if isinstance(max_par, int) and not isinstance(max_par, bool):
+        summary.append(f'--max-parallel={max_par}')
     scope_val = _safe_token(getattr(args, 'scope', None), max_len=64)
     if scope_val and '/' not in scope_val and '\\' not in scope_val:
         summary.append(f'--scope={scope_val}')
+    for attr, flag in (('parent', '--parent'), ('roadmap', '--roadmap'), ('milestone', '--milestone')):
+        if getattr(args, attr, None):
+            summary.append(flag)
     if getattr(args, 'waive_verify', None):
         summary.append('--waive-verify')
     if getattr(args, 'reason', None):
@@ -267,6 +279,10 @@ def _summarize_args(args) -> list[str]:
         summary.append(f'--repo={len(repos)}')
     elif isinstance(repos, str) and repos.strip():
         summary.append('--repo=1')
+    for attr, flag in (('write_scope', '--write-scope'), ('depends_on', '--depends-on'), ('task', '--task')):
+        vals = getattr(args, attr, None)
+        if isinstance(vals, list) and vals:
+            summary.append(f'{flag}={len(vals)}')
     only = getattr(args, 'only', None)
     if isinstance(only, list) and only:
         summary.append(f'--only={len(only)}')
@@ -442,6 +458,12 @@ def _extract_payload(cfg: Config, args, result: object, *, from_status: str | No
                 for h in rhooks:
                     if isinstance(h, dict) and isinstance(h.get('skill'), str) and h['skill'] not in fired_skills:
                         fired_skills.append(h['skill'])
+        worker_contract = result.get('worker_contract')
+        if isinstance(worker_contract, dict):
+            allowed_ws = worker_contract.get('allowed_write_scope')
+            allowed_repos = worker_contract.get('allowed_repos')
+            payload['worker_has_write_scope'] = bool(isinstance(allowed_ws, list) and allowed_ws)
+            payload['worker_repos_count'] = len(allowed_repos) if isinstance(allowed_repos, list) else 0
         if fired_skills:
             payload['fired_skills'] = fired_skills
         return payload
@@ -560,11 +582,18 @@ def _extract_payload(cfg: Config, args, result: object, *, from_status: str | No
         }
 
     if action in ('create', 'update', 'archive', 'restore'):
-        return {
+        payload = {
             'from_status': from_status,
             'to_status': result.get('status'),
             'resolution': result.get('resolution'),
         }
+        if action in ('create', 'update'):
+            deps = result.get('depends_on')
+            write_scope = result.get('write_scope')
+            payload['has_parent'] = bool(result.get('parent'))
+            payload['depends_on_count'] = len(deps) if isinstance(deps, list) else 0
+            payload['write_scope_count'] = len(write_scope) if isinstance(write_scope, list) else 0
+        return payload
 
     if action in ('commit', 'push'):
         return {'status': result.get('status')}
@@ -577,8 +606,44 @@ def _extract_payload(cfg: Config, args, result: object, *, from_status: str | No
         }
 
     if action == 'plan':
-        batches = result.get('batches')
-        return {'batches_count': len(batches) if isinstance(batches, list) else 0}
+        batches = result.get('parallel_batches')
+        if not isinstance(batches, list):
+            batches = result.get('batches')
+        widths = [len(b) for b in batches if isinstance(b, list)] if isinstance(batches, list) else []
+        if result.get('roadmap') or getattr(args, 'roadmap', None):
+            plan_mode = 'roadmap'
+        elif result.get('parent') or getattr(args, 'parent', None):
+            plan_mode = 'parent'
+        elif getattr(args, 'task', None):
+            plan_mode = 'targets'
+        else:
+            plan_mode = 'all'
+        next_batch = result.get('next_batch')
+        exec_meta = result.get('execution') if isinstance(result.get('execution'), dict) else {}
+        return {
+            'mode': plan_mode,
+            'only_next': bool(getattr(args, 'only_next', False)),
+            'batches_count': len(widths),
+            'total_tasks': sum(widths),
+            'max_batch_width': max(widths) if widths else 0,
+            'next_batch_size': len(next_batch) if isinstance(next_batch, list) else 0,
+            'conflicts_count': len(result.get('conflicts', [])) if isinstance(result.get('conflicts'), list) else 0,
+            'unscoped_warnings_count': (
+                len(result.get('unscoped_warnings', []))
+                if isinstance(result.get('unscoped_warnings'), list) else 0
+            ),
+            'blocked_count': len(result.get('blocked', [])) if isinstance(result.get('blocked'), list) else 0,
+            'pending_review_count': (
+                len(result.get('pending_review', []))
+                if isinstance(result.get('pending_review'), list) else 0
+            ),
+            'blocked_by_checkpoint': bool(result.get('blocked_by_checkpoint')),
+            'has_next_stop': bool(result.get('next_stop')),
+            'checkpoint_policy': result.get('checkpoint_policy'),
+            'isolation': exec_meta.get('isolation'),
+            'conflict_policy': exec_meta.get('conflict_policy'),
+            'max_parallel': exec_meta.get('max_parallel'),
+        }
 
     if action == 'feedback' and sub == 'add':
         if result.get('status') != 'recorded':
@@ -916,6 +981,21 @@ def compute_stats(
     feedback_count = 0
     feedback_event_ids: list[str] = []
 
+    # 5. DAG 并行与写边界调度统计
+    plan_calls = 0
+    plan_next_calls = 0
+    plan_modes: Counter[str] = Counter()
+    plan_total_batches = 0
+    plan_total_tasks = 0
+    plan_max_batch_width = 0
+    plan_conflict_calls = 0
+    plan_total_conflicts = 0
+    plan_unscoped_warning_calls = 0
+    plan_checkpoint_blocks = 0
+    worker_context_calls = 0
+    dag_tasks_created = 0
+    write_scope_tasks_created = 0
+
     for ev in events:
         action = str(ev.get('action') or 'unknown')
         sub = ev.get('subaction')
@@ -986,6 +1066,8 @@ def compute_stats(
 
         elif action == 'context':
             ctx_total += 1
+            if payload.get('phase') == 'worker':
+                worker_context_calls += 1
             if payload.get('truncated'):
                 ctx_truncated += 1
             if payload.get('related_truncated'):
@@ -1019,10 +1101,36 @@ def compute_stats(
 
         elif action == 'create':
             transitions['created'] += 1
+            if payload.get('has_parent') or int(payload.get('depends_on_count') or 0) > 0:
+                dag_tasks_created += 1
+            if int(payload.get('write_scope_count') or 0) > 0:
+                write_scope_tasks_created += 1
             tid = ev.get('task_id')
             dt = _parse_iso_utc(ev.get('ts'))
             if isinstance(tid, str) and dt is not None:
                 task_created_ts.setdefault(tid, dt)
+        elif action == 'plan':
+            plan_calls += 1
+            if payload.get('only_next'):
+                plan_next_calls += 1
+            pmode = payload.get('mode')
+            if isinstance(pmode, str) and pmode:
+                plan_modes[pmode] += 1
+            bc = int(payload.get('batches_count') or 0)
+            tt = int(payload.get('total_tasks') or 0)
+            mbw = int(payload.get('max_batch_width') or 0)
+            plan_total_batches += bc
+            plan_total_tasks += tt
+            if mbw > plan_max_batch_width:
+                plan_max_batch_width = mbw
+            cc = int(payload.get('conflicts_count') or 0)
+            if cc > 0:
+                plan_conflict_calls += 1
+                plan_total_conflicts += cc
+            if int(payload.get('unscoped_warnings_count') or 0) > 0:
+                plan_unscoped_warning_calls += 1
+            if payload.get('blocked_by_checkpoint'):
+                plan_checkpoint_blocks += 1
         elif action == 'update':
             if payload.get('to_status') == 'completed' and payload.get('from_status') != 'completed':
                 transitions['completed'] += 1
@@ -1169,6 +1277,22 @@ def compute_stats(
             'feedback_count': feedback_count,
             'feedback_open_count': feedback_open_count,
         },
+        'parallel_dag': {
+            'plan_calls': plan_calls,
+            'next_calls': plan_next_calls,
+            'plan_modes': dict(sorted(plan_modes.items())),
+            'total_batches': plan_total_batches,
+            'avg_batch_width': round(plan_total_tasks / plan_total_batches, 2) if plan_total_batches else 0.0,
+            'max_batch_width': plan_max_batch_width,
+            'conflict_calls': plan_conflict_calls,
+            'total_conflicts': plan_total_conflicts,
+            'conflict_rate': round(plan_conflict_calls / plan_calls, 4) if plan_calls else 0.0,
+            'unscoped_warning_calls': plan_unscoped_warning_calls,
+            'checkpoint_blocks': plan_checkpoint_blocks,
+            'worker_context_calls': worker_context_calls,
+            'dag_tasks_created': dag_tasks_created,
+            'write_scope_tasks_created': write_scope_tasks_created,
+        },
     }
 
 
@@ -1307,6 +1431,15 @@ def format_stats_text(stats: dict[str, object]) -> str:
     if wf.get('feedback_count'):
         open_cnt = wf.get('feedback_open_count', wf['feedback_count'])
         lines.append(f"- Agent 反馈：{wf['feedback_count']} 条（待处理 {open_cnt} 条，可用 task feedback list 查看）")
+    pd = stats.get('parallel_dag')
+    if isinstance(pd, dict) and any(pd.get(k) for k in ('plan_calls', 'worker_context_calls', 'dag_tasks_created', 'write_scope_tasks_created')):
+        lines.append(
+            f"- DAG 并行调度：plan {pd['plan_calls']} 次（--next {pd['next_calls']} 次），"
+            f"平均波宽 {pd['avg_batch_width']}（峰值 {pd['max_batch_width']}），"
+            f"写边界冲突 {pd['total_conflicts']} 起，检查点拦截 {pd['checkpoint_blocks']} 次，"
+            f"worker 交接 {pd['worker_context_calls']} 次，"
+            f"建项 DAG/写边界 {pd['dag_tasks_created']}/{pd['write_scope_tasks_created']}"
+        )
     return '\n'.join(lines)
 
 
@@ -1384,6 +1517,18 @@ def format_stats_markdown(stats: dict[str, object]) -> str:
     if wf.get('feedback_count'):
         open_cnt = wf.get('feedback_open_count', wf['feedback_count'])
         out.extend(['', f"- Agent 反馈：`{wf['feedback_count']}` 条（待处理 `{open_cnt}` 条，用 `task feedback list` 查看详情）"])
+    pd = stats.get('parallel_dag')
+    if isinstance(pd, dict) and any(pd.get(k) for k in ('plan_calls', 'worker_context_calls', 'dag_tasks_created', 'write_scope_tasks_created')):
+        modes = ', '.join(f'`{m}`({c})' for m, c in pd.get('plan_modes', {}).items()) or '-'
+        out.extend([
+            '',
+            '## 5. DAG 并行与写边界调度',
+            '',
+            f"- `plan` 调用：`{pd['plan_calls']}`（`--next`：`{pd['next_calls']}`，入口分布：{modes}）",
+            f"- 波次并发：总波次 `{pd['total_batches']}`，平均波宽 `{pd['avg_batch_width']}`，峰值波宽 `{pd['max_batch_width']}`",
+            f"- 写边界与检查点：冲突 `{pd['total_conflicts']}` 起（命中率 `{pd['conflict_rate'] * 100:.1f}%`），未标写边界告警 `{pd['unscoped_warning_calls']}` 次，检查点拦截 `{pd['checkpoint_blocks']}` 次",
+            f"- 拆分与交接：新建 DAG 任务 `{pd['dag_tasks_created']}`，声明 `write_scope` 任务 `{pd['write_scope_tasks_created']}`，`worker` 上下文交接 `{pd['worker_context_calls']}` 次",
+        ])
     return '\n'.join(out)
 
 

@@ -471,3 +471,105 @@ class TelemetryTests(Project):
         skipped = self.invoke('feedback', 'resolve', id_first[:8], '--note', '关闭时跳过')
         self.assertEqual(skipped['status'], 'skipped')
         self.assertEqual(skipped['reason'], 'telemetry_disabled')
+
+    def test_dag_parallel_telemetry_events_error_codes_and_stats(self):
+        # 1. 创建父子 DAG + write_scope 任务，验证脱敏边界与结构计数
+        parent = self.invoke('create', '并行总任务', '--slug', 'dag-root', '-d', '总任务')
+        a = self.invoke(
+            'create', '模块 A', '--slug', 'mod-a', '-d', '修改 A',
+            '--parent', parent['dir'],
+            '--write-scope', 'src/shared.py',
+            '--checkpoint', 'review',
+        )
+        b = self.invoke(
+            'create', '模块 B', '--slug', 'mod-b', '-d', '修改 B（与 A 写边界重叠）',
+            '--parent', parent['dir'],
+            '--write-scope', 'src/shared.py',
+        )
+        c = self.invoke(
+            'create', '下游 C', '--slug', 'mod-c', '-d', '依赖 A 与 B',
+            '--parent', parent['dir'],
+            '--depends-on', a['dir'], '--depends-on', b['dir'],
+            '--write-scope', 'src/downstream.py',
+        )
+
+        # 2. 全量 parent plan（含写边界冲突拆波）与 --next 拉取
+        self.invoke('plan', '--parent', parent['dir'], '--max-parallel', '2')
+        self.invoke('plan', '--parent', parent['dir'], '--next')
+
+        # 3. Worker 交接上下文
+        self.invoke('context', a['dir'], '--phase', 'worker')
+
+        # 4. A 进入 review（带 checkpoint=review），触发 checkpoint 拦截
+        self.invoke('update', a['dir'], '--status', 'in_progress')
+        self.invoke('update', a['dir'], '--status', 'review', '--reason', '等待检查点确认')
+        self.invoke('plan', '--parent', parent['dir'], '--next')
+
+        # 5. 非法 write_scope 与跨独立任务库路径报错分类
+        self.invoke('create', '非法边界', '-d', 'bad', '--write-scope', '../escape.py', ok=False)
+        sub_repo = self.repo / 'subapp'
+        sub_repo.mkdir()
+        sub_task = self.invoke('--project', str(sub_repo), 'create', '子仓任务', '--slug', 'sub1', '-d', '子仓')
+        self.invoke('plan', '--task', f"subapp/.fernflow/tasks/{sub_task['dir']}/prd.md", ok=False)
+
+        # 校验原始事件：batches_count 不再为 0，且 write_scope 原始路径未泄露进 args_summary
+        plan_events = self.invoke('stats', '--events', '--action', 'plan', '--limit', '10')['events']
+        ok_plans = [ev for ev in plan_events if ev['ok']]
+        self.assertEqual(len(ok_plans), 3)
+        # 事件按最新在前排列：ok_plans[2] 为首次全量 plan（[a], [b], [c] 共 3 波，1 起冲突）
+        first_plan = ok_plans[2]
+        self.assertEqual(first_plan['payload']['mode'], 'parent')
+        self.assertFalse(first_plan['payload']['only_next'])
+        self.assertEqual(first_plan['payload']['batches_count'], 3)
+        self.assertEqual(first_plan['payload']['total_tasks'], 3)
+        self.assertEqual(first_plan['payload']['max_batch_width'], 1)
+        self.assertEqual(first_plan['payload']['conflicts_count'], 1)
+        self.assertEqual(first_plan['payload']['max_parallel'], 2)
+        self.assertIn('--parent', first_plan['args_summary'])
+        self.assertIn('--max-parallel=2', first_plan['args_summary'])
+
+        # 最新一次 --next 应命中 checkpoint 拦截
+        gated_plan = ok_plans[0]
+        self.assertTrue(gated_plan['payload']['only_next'])
+        self.assertTrue(gated_plan['payload']['blocked_by_checkpoint'])
+        self.assertEqual(gated_plan['payload']['pending_review_count'], 1)
+        self.assertIn('--next', gated_plan['args_summary'])
+
+        # 原始日志中不应泄露 write_scope 具体路径字符串
+        log_file = sorted((self.repo / '.fernflow/.runtime').glob('events-*.jsonl'))[0]
+        raw_log = log_file.read_text(encoding='utf-8')
+        self.assertNotIn('src/shared.py', raw_log)
+        self.assertNotIn('src/downstream.py', raw_log)
+
+        # 校验 worker context 与 create 载荷
+        ctx_ev = self.invoke('stats', '--events', '--action', 'context', '--limit', '5')['events'][0]
+        self.assertEqual(ctx_ev['payload']['phase'], 'worker')
+        self.assertTrue(ctx_ev['payload']['worker_has_write_scope'])
+        self.assertEqual(ctx_ev['payload']['worker_repos_count'], 0)
+
+        # 校验 stats parallel_dag 聚合与 text/md 渲染
+        stats = self.invoke('stats')
+        pd = stats['parallel_dag']
+        self.assertEqual(pd['plan_calls'], 3)
+        self.assertEqual(pd['next_calls'], 2)
+        self.assertEqual(pd['plan_modes'], {'parent': 3})
+        self.assertEqual(pd['total_batches'], 4)  # 3 + 1 + 0
+        self.assertEqual(pd['max_batch_width'], 1)
+        self.assertEqual(pd['conflict_calls'], 2)
+        self.assertEqual(pd['total_conflicts'], 2)
+        self.assertEqual(pd['checkpoint_blocks'], 1)
+        self.assertEqual(pd['worker_context_calls'], 1)
+        self.assertEqual(pd['dag_tasks_created'], 3)
+        self.assertEqual(pd['write_scope_tasks_created'], 3)
+
+        # 校验细分错误码
+        err_codes = {e['error_code'] for e in stats['workflow_friction']['top_errors']}
+        self.assertIn('invalid_write_scope', err_codes)
+        self.assertIn('cross_store_path', err_codes)
+
+        text_out = self._invoke_raw('stats', '--format', 'text')
+        self.assertIn('DAG 并行调度：plan 3 次（--next 2 次）', text_out)
+        md_out = self._invoke_raw('stats', '--format', 'md')
+        self.assertIn('## 5. DAG 并行与写边界调度', md_out)
+        self.assertIn('worker` 上下文交接 `1` 次', md_out)
+

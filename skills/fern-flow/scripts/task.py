@@ -627,10 +627,30 @@ def _populate_cli_extra(sess, parsed: argparse.Namespace, result: object) -> Non
     elif isinstance(result, dict):
         if 'checked' in result and isinstance(result['checked'], list):
             sess.record_extra('item_count', len(result['checked']))
+        elif 'parallel_batches' in result and isinstance(result['parallel_batches'], list):
+            sess.record_extra('item_count', len(result['parallel_batches']))
         elif 'batches' in result and isinstance(result['batches'], list):
             sess.record_extra('item_count', len(result['batches']))
         elif 'specs' in result and isinstance(result['specs'], list):
             sess.record_extra('item_count', len(result['specs']))
+    if getattr(parsed, 'action', None) == 'plan' and isinstance(result, dict):
+        if result.get('roadmap') or getattr(parsed, 'roadmap', None):
+            plan_mode = 'roadmap'
+        elif result.get('parent') or getattr(parsed, 'parent', None):
+            plan_mode = 'parent'
+        elif getattr(parsed, 'task', None):
+            plan_mode = 'targets'
+        else:
+            plan_mode = 'all'
+        sess.record_extra('plan_mode', plan_mode)
+        sess.record_extra('only_next', bool(getattr(parsed, 'only_next', False)))
+        next_batch = result.get('next_batch')
+        if isinstance(next_batch, list):
+            sess.record_extra('next_batch_size', len(next_batch))
+        conflicts = result.get('conflicts')
+        if isinstance(conflicts, list):
+            sess.record_extra('conflicts_count', len(conflicts))
+        sess.record_extra('blocked_by_checkpoint', bool(result.get('blocked_by_checkpoint')))
     if getattr(parsed, 'action', None) == 'context':
         if getattr(parsed, 'level', None):
             sess.record_extra('level', str(parsed.level))
