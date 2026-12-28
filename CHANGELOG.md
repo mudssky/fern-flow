@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-28
+
+### 修复
+
+- **修复 `task plan` 双轨遥测波次数恒为 `0` 的键名不匹配 Bug**：
+  - `telemetry.py` 与 `task.py` 优先读取 `parallel_batches`（兼容旧 `batches`），使领域遥测 `payload.batches_count` 与跨工具 CLI 遥测 `extra.item_count` 准确反映实际并行波次数。
+
+### 新增
+
+- **DAG 并行调度与写边界遥测指标及 `task stats` 聚合报表**：
+  - 领域遥测（`.runtime/events-YYYY-MM.jsonl`）补齐 `plan` 的入口模式、波宽、`--next`、写边界冲突/未标告警、阻塞/待审、检查点拦截与执行策略载荷，`create`/`update` 的 DAG 结构与 `write_scope` 计数，以及 `context --phase worker` 契约标记；同步扩充脱敏参数白名单（不落盘具体路径正文）与细分错误码（`cross_store_path` / `invalid_write_scope`）。
+  - 跨工具 CLI 遥测补充 `plan_mode`、`only_next`、`next_batch_size`、`conflicts_count`、`blocked_by_checkpoint` 轻量标量。
+  - `task stats`（`json` / `text` / `md`）新增 `parallel_dag` 汇总段，并在存在并行/DAG 活动时自动渲染调度统计摘要。
+
 ## [0.9.0] - 2026-12-28
 
 ### 新增
@@ -240,7 +254,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.9.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.9.1...main
+[0.9.1]: https://www.npmjs.com/package/fern-flow/v/0.9.1
 [0.9.0]: https://www.npmjs.com/package/fern-flow/v/0.9.0
 [0.8.0]: https://www.npmjs.com/package/fern-flow/v/0.8.0
 [0.7.1]: https://www.npmjs.com/package/fern-flow/v/0.7.1
