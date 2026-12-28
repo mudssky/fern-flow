@@ -1,0 +1,35 @@
+{
+  "id": "autonomous-dag-parallel-execution",
+  "name": "autonomous-dag-parallel-execution",
+  "title": "全自主 DAG 任务拆分与多轮并行执行机制",
+  "description": "提供独立于 Roadmap 的任务级写边界声明、冲突感知与状态感知多轮波次规划、Worker 精简交接包及全自主 DAG 拆分并行协议",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "fernflow",
+  "assignee": "fernflow",
+  "createdAt": "2026-12-28",
+  "completedAt": "2026-12-28",
+  "branch": null,
+  "base_branch": null,
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "fernflow": {
+      "contributors": [
+        {
+          "model": "gemini-4-neon",
+          "host": "claude"
+        }
+      ]
+    }
+  }
+}
