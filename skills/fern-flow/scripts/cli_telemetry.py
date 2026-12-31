@@ -11,12 +11,12 @@ import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
-import io
 import json
 import os
 import re
 import secrets
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence, TextIO
@@ -165,17 +165,11 @@ def normalize_command(cmd: str) -> str:
 
 def sanitize_flags(flags: Sequence[str]) -> list[str]:
     seen: set[str] = set()
-    out: list[str] = []
     for raw in flags:
-        name = raw.strip().lstrip("-")
-        if "=" in name:
-            name = name.split("=", 1)[0]
-        if not _FLAG_RE.match(name) or name in seen:
-            continue
-        seen.add(name)
-        out.append(name)
-    out.sort()
-    return out
+        name = raw.strip().lstrip("-").partition("=")[0]
+        if _FLAG_RE.match(name):
+            seen.add(name)
+    return sorted(seen)
 
 
 def _looks_like_secret_key(key: str) -> bool:
@@ -186,8 +180,7 @@ def _looks_like_secret_key(key: str) -> bool:
 
 
 def _looks_like_secret_value(val: str) -> bool:
-    v = val.strip().lower()
-    return any(v.startswith(prefix) for prefix in _SECRET_PREFIXES)
+    return val.strip().lower().startswith(_SECRET_PREFIXES)
 
 
 def sanitize_model(raw: str) -> str:
@@ -344,17 +337,21 @@ def detect_caller(
     return CallerInfo(harness=harness, source=source, model=model, session_hash=session_hash)
 
 
-def estimate_tokens(data: bytes | str) -> int:
-    raw = data.encode("utf-8") if isinstance(data, str) else data
-    ascii_bytes = 0
-    non_ascii = 0
+def _token_weight(raw: bytes) -> int:
+    """Accumulate quarter-tokens; rounding each chunk would overcount."""
+    weight = 0
     for b in raw:
         if b < 0x80:
-            ascii_bytes += 1
+            weight += 1
         elif b >= 0xC0:
-            non_ascii += 1
-    num = ascii_bytes + 6 * non_ascii
-    return 0 if num <= 0 else (num + 3) // 4
+            weight += 6
+    return weight
+
+
+def estimate_tokens(data: bytes | str) -> int:
+    """Estimate tokens for one UTF-8 string or byte sequence."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return (_token_weight(raw) + 3) // 4
 
 
 class CountingWriter:
@@ -363,18 +360,13 @@ class CountingWriter:
     def __init__(self, stream: TextIO) -> None:
         self._stream = stream
         self.total_bytes = 0
-        self._ascii = 0
-        self._non_ascii = 0
+        self._weight = 0
 
     def write(self, s: str) -> int:
         n = self._stream.write(s)
-        raw = s.encode("utf-8")
+        raw = s[:n].encode("utf-8")
         self.total_bytes += len(raw)
-        for b in raw:
-            if b < 0x80:
-                self._ascii += 1
-            elif b >= 0xC0:
-                self._non_ascii += 1
+        self._weight += _token_weight(raw)
         return n
 
     def flush(self) -> None:
@@ -388,8 +380,7 @@ class CountingWriter:
 
     @property
     def estimated_tokens(self) -> int:
-        num = self._ascii + 6 * self._non_ascii
-        return 0 if num <= 0 else (num + 3) // 4
+        return (self._weight + 3) // 4
 
 
 def _expand_home(raw: str) -> Path:
@@ -465,6 +456,57 @@ def _can_auto_register(env: Mapping[str, str] | None) -> bool:
     )
 
 
+def _write_private_json(target: Path, data: Mapping[str, Any]) -> None:
+    """Publish a 0600 file without changing permissions of an existing directory."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent,
+        prefix=f".{target.name}-", suffix=".tmp", delete=False,
+    )
+    try:
+        with tmp:
+            json.dump(data, tmp, ensure_ascii=False, indent=2)
+            tmp.write("\n")
+        os.replace(tmp.name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp.name)
+        raise
+
+
+def _read_registry(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"schema": SCHEMA_VERSION, "apps": {}}
+    if not isinstance(data, dict) or not isinstance(data.get("apps"), dict):
+        raise ValueError("Invalid telemetry registry")
+    if data.get("schema", 0) not in (0, SCHEMA_VERSION):
+        raise ValueError("Unsupported telemetry registry")
+    data["schema"] = SCHEMA_VERSION
+    return data
+
+
+@contextlib.contextmanager
+def _registry_lock(path: Path) -> Iterator[None]:
+    # Shared with Go/TS. Only new or changed locations contend for the lock.
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + 0.25
+    while True:
+        try:
+            lock.mkdir(mode=0o700)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.002)
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
 def register_app_dir(
     app: str,
     directory: str | Path,
@@ -476,63 +518,36 @@ def register_app_dir(
     clean_dir = str(_expand_home(str(directory)).resolve())
     safe = sanitize_app_name(app)
     reg_file = registry_path(env=env)
-    data: dict[str, Any] = {"schema": SCHEMA_VERSION, "apps": {}}
-    if reg_file.exists():
-        with contextlib.suppress(Exception):
-            loaded = json.loads(reg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("apps"), dict):
-                data = loaded
-    existing = data["apps"].get(safe)
-    if isinstance(existing, dict) and existing.get("dir") == clean_dir:
+
+    def registered(data: dict[str, Any]) -> bool:
+        entry = data["apps"].get(safe)
+        return isinstance(entry, dict) and entry.get("dir") == clean_dir
+
+    if registered(_read_registry(reg_file)):
         return
-    t = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
-    data["schema"] = SCHEMA_VERSION
-    data.setdefault("apps", {})[safe] = {
-        "dir": clean_dir,
-        "updated_at": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    reg_file.parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(reg_file.parent, 0o700)
-    tmp_path = reg_file.parent / f".registry-{os.getpid()}-{secrets.token_hex(4)}.tmp"
-    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    fd = os.open(str(tmp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.replace(tmp_path, reg_file)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink()
-        raise
+    with _registry_lock(reg_file):
+        data = _read_registry(reg_file)
+        if registered(data):
+            return
+        t = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+        data["apps"][safe] = {
+            "dir": clean_dir,
+            "updated_at": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        _write_private_json(reg_file, data)
 
 
 def write_dashboard_manifest(directory: str | Path, manifest: Mapping[str, Any]) -> Path:
     """Write `<dir>/dashboard.json` atomically so unified viewers render custom L2 plugin panels."""
-    target_dir = _expand_home(str(directory))
-    target_dir.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(target_dir, 0o700)
+    target = _expand_home(str(directory)) / "dashboard.json"
     body = dict(manifest)
     body.setdefault("schema", SCHEMA_VERSION)
-    target = target_dir / "dashboard.json"
-    tmp_path = target_dir / f".dashboard-{os.getpid()}-{secrets.token_hex(4)}.tmp"
-    fd = os.open(str(tmp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(body, ensure_ascii=False, indent=2) + "\n")
-        os.replace(tmp_path, target)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink()
-        raise
+    _write_private_json(target, body)
     return target
 
 
 def load_or_create_salt(directory: Path) -> str:
-    directory.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(directory, 0o700)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     salt_path = directory / "salt"
     if salt_path.exists():
         val = salt_path.read_text(encoding="utf-8").strip()
@@ -579,9 +594,7 @@ def write_event(
         config_dir=config_dir,
         env=env,
     )
-    target_dir.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(target_dir, 0o700)
+    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     target_file = target_dir / monthly_file_name(t)
     fd = os.open(str(target_file), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
