@@ -102,7 +102,7 @@ def _metadata(repo: Path, version: str | None, check_tag: str | None = None) -> 
     scripts = meta.get('scripts') if isinstance(meta, dict) else None
     if (not isinstance(meta, dict) or meta.keys() != allowed_keys
             or not isinstance(scripts, dict) or scripts.get('prepublishOnly') != GUARD
-            or not set(scripts).issubset({'prepublishOnly', 'test'})
+            or not set(scripts).issubset({'prepublishOnly', 'test', 'test:unit', 'test:packaging'})
             or meta['name'] != 'fern-flow' or meta['license'] != 'MIT'
             or not isinstance(meta['description'], str) or not meta['description'].strip()
             or meta['repository'] != REPOSITORY or meta['homepage'] != HOMEPAGE or meta['bugs'] != BUGS
