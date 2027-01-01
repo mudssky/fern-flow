@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from contextlib import redirect_stderr
+from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
 from support import Project, SKILL
@@ -39,8 +40,9 @@ class UpdaterTests(Project):
         updater._daily(self.state)
         self.fetch.assert_called_once()
         updater._daily(updater._state(self.home / 'other'))
+        next_day = (date.today() + timedelta(days=1)).isoformat()
         with patch.object(updater, 'date') as clock:
-            clock.today.return_value.isoformat.return_value = '2027-01-01'
+            clock.today.return_value.isoformat.return_value = next_day
             updater._daily(self.state)
         with patch.object(updater, 'inspect_install', return_value='1.0.0'):
             args = argparse.Namespace(project=self.repo, command='check')

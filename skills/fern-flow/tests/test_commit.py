@@ -186,7 +186,8 @@ class TestCommit(Project):
         # 归档区唯一短 slug 可直接预览/提交；出现同名 slug 冲突时才要求完整目录名
         self.assertEqual(self.invoke(*args, 'partial', '--commit')['status'], 'preview')
         self.assertEqual(self.invoke(*args, name, '--commit')['status'], 'preview')
-        dup = self.repo / '.fernflow/tasks/archive/2025-01/01-01-partial'
+        dup_dir = '01-02-partial' if name == '01-01-partial' else '01-01-partial'
+        dup = self.repo / '.fernflow/tasks/archive/2025-01' / dup_dir
         dup.mkdir(parents=True)
         (dup / 'prd.md').write_text('# 旧同名归档\n', encoding='utf-8')
         (dup / 'task.json').write_text(json.dumps({

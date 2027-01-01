@@ -99,10 +99,12 @@ class DualTrackCliTelemetryTest(Project):
         self.assertEqual(events[1]['error_kind'], 'invalid_status')
         self.assertEqual(events[2]['error_kind'], 'missing_target')
 
-        # 2. BrokenPipeError 静默退出返回 0，不记为失败事件
+        # 2. BrokenPipeError 静默退出返回 0，不记为失败事件（重定向 stdout 避免测试进程 fd 1 被 dup2 到 devnull）
+        import io
+        from contextlib import redirect_stdout
         parsed = task_cli.parser().parse_args(['--project', str(self.repo), 'list'])
         with mock.patch.dict('os.environ', self.env, clear=True):
-            with mock.patch('builtins.print', side_effect=BrokenPipeError):
+            with redirect_stdout(io.StringIO()), mock.patch('builtins.print', side_effect=BrokenPipeError):
                 rc = task_cli.main(parsed)
         self.assertEqual(rc, 0)
         events_after = [

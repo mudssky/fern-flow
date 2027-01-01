@@ -23,8 +23,20 @@ import task as task_cli
 class RoadmapAndExternalRefTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.project = Path(self.tmp.name) / 'proj'
+        self.addCleanup(self.tmp.cleanup)
+        home = Path(self.tmp.name).resolve()
+        self.project = home / 'proj'
         self.project.mkdir()
+        clean_env = {k: v for k, v in os.environ.items() if k in (
+            'PATH', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'PATHEXT')}
+        clean_env.update(
+            HOME=str(home), USERPROFILE=str(home),
+            XDG_CONFIG_HOME=str(home / '.config'), APPDATA=str(home / 'appdata'),
+            PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1', GIT_CONFIG_NOSYSTEM='1',
+        )
+        env_patch = mock.patch.dict(os.environ, clean_env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self._git('init', '-q', '-b', 'main')
         self._git('config', 'user.email', 'dev@example.com')
         self._git('config', 'user.name', 'Dev')
@@ -33,7 +45,7 @@ class RoadmapAndExternalRefTests(unittest.TestCase):
         self._git('commit', '-q', '-m', 'init')
 
     def tearDown(self) -> None:
-        self.tmp.cleanup()
+        pass
 
     def _git(self, *args: str) -> str:
         res = subprocess.run(['git', *args], cwd=self.project, capture_output=True, text=True, check=True)
