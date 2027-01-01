@@ -5,6 +5,9 @@ from support import Project, SKILL
 
 
 class TestEntry(Project):
+    # 入口契约测试保留真实子进程执行，持续覆盖 shebang、-B 不落 __pycache__ 与真实退出码。
+    use_subprocess = True
+
     def test_discovery_is_read_only_and_relative_to_project(self):
         tools = self.home / 'other location' / 'scripts'
         shutil.copytree(SKILL / 'scripts', tools)

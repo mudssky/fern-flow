@@ -25,16 +25,7 @@ class TelemetryTests(Project):
         return path
 
     def _invoke_raw(self, *args, env_extra: dict[str, str] | None = None, ok: bool = True) -> str:
-        env = dict(self.env)
-        if env_extra:
-            env.update(env_extra)
-        cmd = [sys.executable, '-B', self.script, *args]
-        result = subprocess.run(cmd, cwd=self.repo, env=env, capture_output=True, encoding='utf-8', timeout=15)
-        if ok:
-            self.assertEqual(result.returncode, 0, (args, result.stderr))
-            return result.stdout
-        self.assertNotEqual(result.returncode, 0, (args, result.stdout))
-        return result.stderr
+        return self.invoke_raw(*args, env_extra=env_extra, ok=ok)
 
     def test_uninitialized_repo_does_not_create_runtime_dir(self):
         # 未初始化 FernFlow 的目录只读探针不偷偷创建 .fernflow/.runtime

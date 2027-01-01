@@ -19,6 +19,8 @@ import roadmap as roadmap_mod
 import storage as storage_mod
 import task as task_cli
 
+_TASK_PARSER = task_cli.parser()
+
 
 class RoadmapAndExternalRefTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -52,7 +54,7 @@ class RoadmapAndExternalRefTests(unittest.TestCase):
         return res.stdout.strip()
 
     def invoke(self, *argv: str):
-        parsed = task_cli.parser().parse_args(['--project', str(self.project), '--no-telemetry', *argv])
+        parsed = _TASK_PARSER.parse_args(['--project', str(self.project), '--no-telemetry', *argv])
         return task_cli.execute(parsed)
 
     def _complete_and_archive(self, task_dir: str) -> None:
