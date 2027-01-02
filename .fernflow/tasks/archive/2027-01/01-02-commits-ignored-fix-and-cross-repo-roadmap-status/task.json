@@ -1,0 +1,35 @@
+{
+  "id": "commits-ignored-fix-and-cross-repo-roadmap-status",
+  "name": "commits-ignored-fix-and-cross-repo-roadmap-status",
+  "title": "修复 commits 忽略前缀误判并评估跨仓父引用与路线图暂定状态",
+  "description": "处理 open 反馈（commits.py --ignored 目录前缀误判），并讨论评估多仓跨仓父任务引用/历史归档容错隔离与 Roadmap 暂定状态设计",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "fernflow",
+  "assignee": "fernflow",
+  "createdAt": "2027-01-02",
+  "completedAt": "2027-01-02",
+  "branch": null,
+  "base_branch": null,
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "fernflow": {
+      "contributors": [
+        {
+          "model": "gemini-4-neon",
+          "host": "claude"
+        }
+      ]
+    }
+  }
+}
