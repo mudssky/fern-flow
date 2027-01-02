@@ -4,9 +4,23 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
+### 新增
+
+- **路线图 `draft`（暂定草案）状态**：
+  - `VALID_ROADMAP_STATUSES` 扩展为 `draft` / `active` / `completed` / `archived`，用于区分尚未启动的储备蓝图与推进中主线或历史归档。
+  - `task roadmap create` 新增可选 `--status`（默认 `active`，支持创建时直接设为 `draft`），`roadmap list` / `roadmap update` 同步支持 `draft` 筛选与状态切换。
+- **历史归档单条损坏容错隔离**：
+  - `Catalog.load_history()` 默认对历史归档启用单条损坏隔离（记录至 `errors` 而不阻断无关活跃任务的更新、归档或路线图维护），同时在 `task roadmap validate` 告警中透出受隔离记录；显式指定操作该损坏归档（如 `restore`）或导入校验（`migrate import`）仍严格报错。
+  - 优化 `task.json` 的 `parent` 含跨仓路径字符（`:` / `/` / `\`）时的报错引导文案。
+
 ### 修复
 
+- **修复 `commits.py` `--ignored` 同前缀目录误判**：
+  - 当 `.gitignore` 忽略目录（如 `/modules/`）而本次提交同前缀文件（如 `modules-sync.yaml`）时，仅在忽略路径真实命中待提交范围时拦截，避免误报被忽略。
 - 同步 `cli-telemetry` v0.3.0 单文件 SDK，保留 FernFlow 的宿主模型探测。自定义遥测目录不再被改写权限，并发登记时保留其他 CLI 的记录。
+- 优化单元测试速度（进程内直调 CLI 并拆分 L1 快速单测与 L2 打包安装冒烟入口），修复元旦日期碰撞、宿主环境变量泄漏与 stdout fd 污染。
 
 ## [0.10.0] - 2026-12-28
 
@@ -270,7 +284,8 @@
 - 首个 npm 稳定版，支持按项目安装技能、检查版本、手动升级与回退。每日版本检查默认仅提示，自动升级需要显式开启。
 - 提供任务规划、父子关系、验收与归档，支持复用 Trellis 数据和迁移恢复。
 
-[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.10.0...main
+[Unreleased]: https://github.com/mudssky/fern-flow/compare/v0.11.0...main
+[0.11.0]: https://www.npmjs.com/package/fern-flow/v/0.11.0
 [0.10.0]: https://www.npmjs.com/package/fern-flow/v/0.10.0
 [0.9.1]: https://www.npmjs.com/package/fern-flow/v/0.9.1
 [0.9.0]: https://www.npmjs.com/package/fern-flow/v/0.9.0
