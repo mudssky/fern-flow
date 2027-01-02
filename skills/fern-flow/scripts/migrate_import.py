@@ -949,7 +949,7 @@ def apply_import_plan(cfg: Config, plan: ImportPlan) -> dict[str, object]:
     validation: dict[str, object] | None = None
     if _lstat_opt(cfg.tasks) is not None:
         db = Catalog(cfg.tasks)
-        db.load_history()
+        db.load_history(strict=True)
         verify_res = db.verify(None, cfg=cfg)
         validation = {
             'valid': bool(verify_res['valid']),

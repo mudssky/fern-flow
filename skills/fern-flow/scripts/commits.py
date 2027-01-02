@@ -110,6 +110,23 @@ def _scope(cfg: Config, args) -> tuple[list[str], list[dict]]:
     return paths, [record]
 
 
+def _ignored_hits_scope(ignored_path: str, scope: list[str], *, archive: bool) -> bool:
+    """判断 git status --ignored 输出的忽略路径是否真正命中待提交目标。"""
+    norm = ignored_path.rstrip('/')
+    if not norm:
+        return False
+    is_dir = ignored_path.endswith('/')
+    for target in scope:
+        clean_target = target.rstrip('/')
+        if target == ignored_path or clean_target == norm:
+            return True
+        if is_dir and clean_target.startswith(norm + '/'):
+            return True
+        if archive and clean_target and norm.startswith(clean_target + '/'):
+            return True
+    return False
+
+
 def _changes(root: Path, scope: list[str], archive: bool) -> dict[str, str]:
     # 固定机器可读格式；关闭重命名检测，避免路径成对出现或越过已审查的范围。
     raw = _git(root, 'status', '--porcelain=v1', '-z', '--no-renames', '--ignored',
@@ -120,6 +137,8 @@ def _changes(root: Path, scope: list[str], archive: bool) -> dict[str, str]:
             continue
         code, path = row[:2], row[3:]
         if code == '!!':
+            if not _ignored_hits_scope(path, scope, archive=archive):
+                continue
             raise ValueError(f'目标被 Git 忽略，未提交：{path}')
         if code not in ('??', ' M', ' D', ' A'):
             raise ValueError(f'目标已有暂存、冲突或类型变化，请先核对：{path}')

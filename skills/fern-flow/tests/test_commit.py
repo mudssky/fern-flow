@@ -293,3 +293,30 @@ class TestCommit(Project):
         co_body = self.git('log', '-1', '--format=%B')
         self.assertIn('Co-Authored-By: model-a (claude) <model-a@ai.example.test>', co_body)
         self.assertIn('Co-Authored-By: model-b (codex) <model-b@ai.example.test>', co_body)
+
+    def test_commit_ignored_dir_prefix_does_not_block_sibling_file(self):
+        # .gitignore 忽略 /modules/ 目录时，提交同前缀文件 modules-sync.yaml 不应被误判为被忽略
+        (self.repo / '.gitignore').write_text('/modules/\n', encoding='utf-8')
+        (self.repo / 'modules').mkdir()
+        (self.repo / 'modules' / 'ignored.txt').write_text('ignored\n', encoding='utf-8')
+        (self.repo / 'modules-sync.yaml').write_text('sync: true\n', encoding='utf-8')
+        self.git('add', '.gitignore')
+        self.git('commit', '-m', 'chore: ignore modules dir')
+
+        # 直接验证当 git status --ignored 同时吐出同前缀忽略目录 modules/ 与目标文件时的判定逻辑
+        import commits as commits_mod
+        self.assertFalse(commits_mod._ignored_hits_scope('modules/', ['modules-sync.yaml'], archive=False))
+        self.assertTrue(commits_mod._ignored_hits_scope('modules/', ['modules/ignored.txt'], archive=False))
+        self.assertTrue(commits_mod._ignored_hits_scope('modules-sync.yaml', ['modules-sync.yaml'], archive=False))
+
+        name = self.create('sync-engine')
+        self.invoke('update', name, '--status', 'in_progress')
+
+        # 同前缀文件应放行提交
+        ok_res = self.work(name, 'modules-sync.yaml', '--apply')
+        self.assertEqual(ok_res['status'], 'committed')
+        self.assertIn('modules-sync.yaml', ok_res['paths'])
+
+        # 真正处于被忽略目录下的文件仍须严格拦截
+        self.work(name, 'modules/ignored.txt', '--apply', ok=False)
+

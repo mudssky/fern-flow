@@ -18,6 +18,7 @@
   - `release`：Roadmap 用 `v<major>-<minor>-<slug>`（如 `v1-0-launch`），Milestone 用 `m1-mvp` / `m2-beta` / `m3-ga`；
   - `custom`：不做命名模式告警。
 - **文字归位与锚点约定**：单个功能的详细背景与设计直接归位到各自 `tasks/<dir>/prd.md`（天然 1:1 映射）；`roadmap.md` 只写跨功能战略取舍、暂缓/非目标，并按 `## <milestone_id>` 组织里程碑级说明。
+- **路线图状态（`--status`）**：支持 `draft`（暂定草案、待未来按需激活）、`active`（默认，推进中主线）、`completed`（已完结）、`archived`（历史归档）；创建时可传 `--status draft`，日后通过 `task roadmap update <id> --status active` 激活。
 - **历史基线**：可将 `.fernflow/tasks/archive/YYYY-MM/` 中已归档的关键任务只读挂载进历史基线里程碑（不改写归档文件），一页看清“已交付 → 进行中 → 后续规划”。
 
 ## 常用命令

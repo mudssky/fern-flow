@@ -254,7 +254,15 @@ def _validated(record: dict) -> dict:
             raise ValueError(f'{key} 必须是字符串数组')
 
     if data.setdefault('parent', None) is not None:
-        check_name(data['parent'])
+        raw_parent = data['parent']
+        try:
+            check_name(raw_parent)
+        except ValueError as exc:
+            if isinstance(raw_parent, str) and any(ch in raw_parent for ch in (':', '/', '\\')):
+                raise ValueError(
+                    f'{exc}（parent 仅支持同仓任务目录名，不支持跨仓路径；跨仓关联请记入 notes 或 prd.md）'
+                ) from exc
+            raise
     if data.get('children') is None:
         data['children'] = []
     _references(data['children'], 'children')

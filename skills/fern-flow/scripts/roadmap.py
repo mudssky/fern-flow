@@ -31,7 +31,7 @@ from storage import (
 ROADMAP_SCHEMA_VERSION = 1
 VALID_NAMING_MODES = ('version', 'cycle', 'release', 'custom')
 VALID_CHECKPOINT_POLICIES = ('task', 'milestone', 'release', 'manual')
-VALID_ROADMAP_STATUSES = ('active', 'completed', 'archived')
+VALID_ROADMAP_STATUSES = ('draft', 'active', 'completed', 'archived')
 
 _NAMING_PATTERNS: dict[str, tuple[re.Pattern[str], re.Pattern[str], str, str]] = {
     'version': (
@@ -335,7 +335,7 @@ def load_roadmap(cfg: Config, query: str) -> tuple[Path, dict[str, object]]:
 
 def _task_state_for_roadmap(db: Catalog, task_dir: str) -> dict[str, object]:
     if task_dir not in db.records:
-        return {
+        view: dict[str, object] = {
             'dir': task_dir,
             'missing': True,
             'title': None,
@@ -346,6 +346,9 @@ def _task_state_for_roadmap(db: Catalog, task_dir: str) -> dict[str, object]:
             'external_ref': None,
             'close_trailer': None,
         }
+        if task_dir in db.errors:
+            view['error'] = db.errors[task_dir]
+        return view
     rec = db.records[task_dir]
     ff = rec.get('meta', {}).get('fernflow', {})
     ext = ff.get('external_ref')
@@ -494,6 +497,7 @@ def create_roadmap(
     title: str,
     slug: str | None = None,
     description: str = '',
+    status: str = 'active',
     scope: str | None = None,
     naming: str = 'version',
     checkpoint_policy: str = 'milestone',
@@ -512,7 +516,7 @@ def create_roadmap(
         'id': rid,
         'title': title,
         'description': description,
-        'status': 'active',
+        'status': status,
         'scope': scope,
         'naming': naming,
         'checkpoint_policy': checkpoint_policy,
@@ -759,8 +763,15 @@ def validate_roadmaps(
         for m in record['milestones']:  # type: ignore[union-attr]
             mid = str(m['id'])
             for tdir in m['tasks']:
+                if tdir in db.errors:
+                    raise ValueError(
+                        f'路线图 {rid} / 里程碑 {mid} 引用的归档任务数据无效：{tdir}（{db.errors[tdir]}）'
+                    )
                 if tdir not in db.records:
                     raise ValueError(f'路线图 {rid} / 里程碑 {mid} 引用了不存在的任务：{tdir}')
+
+    for bad_dir, bad_err in sorted(db.errors.items()):
+        warnings.append(f'历史归档任务 {bad_dir} 数据无效（已隔离跳过）：{bad_err}')
 
     if roadmap_id is None:
         all_maps = {

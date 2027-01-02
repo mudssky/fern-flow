@@ -232,6 +232,8 @@ def parser() -> argparse.ArgumentParser:
     rm_create.add_argument('title', help='路线图标题')
     rm_create.add_argument('--slug', help='路线图目录名（默认按标题生成）')
     rm_create.add_argument('--description', '-d', default='', help='路线图目标与范围说明')
+    rm_create.add_argument('--status', choices=['draft', 'active', 'completed', 'archived'],
+                           default='active', help='路线图初始状态：active（默认）或 draft（暂定草案）等')
     rm_create.add_argument('--scope', help='可选的项目或仓库集合标识')
     rm_create.add_argument('--naming', choices=['version', 'cycle', 'release', 'custom'],
                            default='version', help='内置命名规范：version（默认）、cycle、release 或 custom')
@@ -239,14 +241,14 @@ def parser() -> argparse.ArgumentParser:
                            default='milestone', help='默认批量执行验收检查点策略，默认 milestone')
     rm_create.add_argument('--external-ref', help='可选绑定外部 Milestone/Epic/Project 引用')
     rm_list = roadmap_cmds.add_parser('list', allow_abbrev=False, help='列出所有路线图及派生进度')
-    rm_list.add_argument('--status', choices=['active', 'completed', 'archived'], help='按状态筛选')
+    rm_list.add_argument('--status', choices=['draft', 'active', 'completed', 'archived'], help='按状态筛选')
     rm_show = roadmap_cmds.add_parser('show', allow_abbrev=False, help='查看路线图详情及各里程碑任务状态')
     rm_show.add_argument('name', help='路线图 ID')
     rm_update = roadmap_cmds.add_parser('update', allow_abbrev=False, help='更新路线图元数据')
     rm_update.add_argument('name', help='路线图 ID')
     rm_update.add_argument('--title')
     rm_update.add_argument('--description', '-d')
-    rm_update.add_argument('--status', choices=['active', 'completed', 'archived'])
+    rm_update.add_argument('--status', choices=['draft', 'active', 'completed', 'archived'])
     rm_update_scope = rm_update.add_mutually_exclusive_group()
     rm_update_scope.add_argument('--scope')
     rm_update_scope.add_argument('--clear-scope', action='store_true')
@@ -412,7 +414,7 @@ def _dispatch(cfg, args: argparse.Namespace):
                 )
                 return create_roadmap(
                     cfg, db, title=args.title, slug=args.slug,
-                    description=args.description, scope=args.scope,
+                    description=args.description, status=args.status, scope=args.scope,
                     naming=args.naming, checkpoint_policy=args.checkpoint_policy, external_ref=ext,
                 )
             if rm_act == 'update':

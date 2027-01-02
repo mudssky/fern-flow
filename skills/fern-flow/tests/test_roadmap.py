@@ -271,6 +271,51 @@ class RoadmapAndExternalRefTests(unittest.TestCase):
         self.assertTrue(any('random-plan' in w and 'version' in w for w in warned['warnings']))
         self.assertTrue(any('phase-a' in w and 'version' in w for w in warned['warnings']))
 
+    def test_roadmap_draft_status_lifecycle(self) -> None:
+        created = self.invoke(
+            'roadmap', 'create', '原生化储备路线图', '--slug', 'v1-native-reserve', '--status', 'draft',
+        )
+        self.assertEqual(created['status'], 'draft')
+
+        drafts = self.invoke('roadmap', 'list', '--status', 'draft')
+        self.assertEqual([item['id'] for item in drafts], ['v1-native-reserve'])
+        actives = self.invoke('roadmap', 'list', '--status', 'active')
+        self.assertEqual(actives, [])
+
+        activated = self.invoke('roadmap', 'update', 'v1-native-reserve', '--status', 'active')
+        self.assertEqual(activated['status'], 'active')
+        self.assertEqual(self.invoke('roadmap', 'list', '--status', 'draft'), [])
+
+    def test_corrupted_archived_task_isolated_and_reported(self) -> None:
+        # 构造一条正常归档任务 + 一条含非法跨仓 parent 的历史归档任务
+        good = self.invoke('create', '正常历史任务', '--slug', 'good-history', '-d', '正常历史基线')['dir']
+        self.invoke('archive', good, '--resolution', 'cancelled', '--reason', '基线')
+        bad = self.invoke('create', '损坏历史任务', '--slug', 'bad-history', '-d', '待构造损坏历史')['dir']
+        self.invoke('archive', bad, '--resolution', 'cancelled', '--reason', '基线')
+        bad_json = next((self.project / '.fernflow' / 'tasks' / 'archive').rglob(f'{bad}/task.json'))
+        bad_data = json.loads(bad_json.read_text(encoding='utf-8'))
+        bad_data['parent'] = 'dev-workspace:.fernflow/tasks/01-01-fleet-root'
+        bad_json.write_text(json.dumps(bad_data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        # 活跃任务更新/归档、路线图操作均不被无关损坏历史阻断
+        active = self.invoke('create', '活跃任务', '--slug', 'live-work', '-d', '活跃任务测试')['dir']
+        self.invoke('update', active, '--status', 'in_progress')
+        self.invoke('roadmap', 'create', '演进路线图', '--slug', 'v1-demo', '--status', 'draft')
+        self.invoke('roadmap', 'add-milestone', 'v1-demo', 'v1-0-base', '基线', '--task', good)
+        self.invoke('roadmap', 'add-milestone', 'v1-demo', 'v1-1-next', '下一阶段', '--task', active)
+        updated_rm = self.invoke('roadmap', 'update', 'v1-demo', '--status', 'active')
+        self.assertEqual(updated_rm['status'], 'active')
+
+        # validate 通过并在 warnings 中透出被隔离的历史坏记录与跨仓 parent 引导
+        val = self.invoke('roadmap', 'validate', 'v1-demo')
+        self.assertTrue(val['valid'])
+        self.assertTrue(any(bad in w and '不支持跨仓路径' in w for w in val['warnings']))
+
+        # 显式操作损坏归档本身时仍严格报错
+        with self.assertRaises(ValueError) as ctx:
+            self.invoke('restore', bad)
+        self.assertIn('不支持跨仓路径', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

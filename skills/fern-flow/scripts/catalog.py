@@ -80,11 +80,12 @@ class Catalog:
                     if key in self.records:
                         pending.append(self.records[key])
 
-    def _read(self, key: str):
+    def _read(self, key: str, *, strict: bool | None = None):
+        is_strict = (not self.inspect_only) if strict is None else strict
         try:
             self.records[key] = read_task(self.paths[key])
         except (ValueError, OSError) as exc:
-            if not self.inspect_only:
+            if is_strict:
                 raise
             self.errors[key] = str(exc)
 
@@ -113,17 +114,21 @@ class Catalog:
                 raise ValueError(f'任务目录名在活跃区或归档区重复：{key}')
             index[key] = path
 
-    def _load_archive(self, key: str):
+    def _load_archive(self, key: str, *, strict: bool | None = None):
         self.paths[key] = self.history[key]
-        self._read(key)
+        self._read(key, strict=strict)
         self.archived.add(key)
 
-    def load_history(self, *, month: str | None = None):
-        """仅在显式列出历史或恢复时加载全部或指定月份的归档元数据。"""
+    def load_history(self, *, month: str | None = None, strict: bool = False):
+        """仅在显式列出历史、恢复或路线图校验时加载全部或指定月份的归档元数据。
+
+        默认对历史归档启用单条损坏容错隔离（记录至 self.errors 而不阻断无关任务操作）；
+        显式指定该任务（select）或 strict=True 时仍严格报错。
+        """
         for key in self.history.keys() - self.archived:
             if month is not None and self.history[key].parent.name != month:
                 continue
-            self._load_archive(key)
+            self._load_archive(key, strict=strict)
 
     def _check_no_links_below(self, base: Path, rel_parts: tuple[str, ...]) -> None:
         cur = base
